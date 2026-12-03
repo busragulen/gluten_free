@@ -15,7 +15,7 @@ class AnalysisResult {
 }
 
 class GlutenAnalyzer {
-  // Kesin gluten içeren bileşenler 
+  // Kesin gluten içeren bileşenler
   static const Map<String, String> _dangerKeywords = {
     // Türkçe
     'buğday': 'Buğday',
@@ -43,7 +43,7 @@ class GlutenAnalyzer {
     'couscous': 'Kuskus (Couscous)',
     'oats': 'Yulaf (Oats)',
 
-    // Almanca 
+    // Almanca
     'weizen': 'Buğday (Weizen)',
     'weizenmehl': 'Buğday Unu (Weizenmehl)',
     'gerste': 'Arpa (Gerste)',
@@ -109,9 +109,7 @@ class GlutenAnalyzer {
   }) {
     final normalizedIngredients = ingredientsText.toLowerCase().trim();
     final normalizedTraces = tracesText.toLowerCase().trim();
-    final fullText = '$normalizedIngredients $normalizedTraces';
 
-    // fail-safe
     if (normalizedIngredients.isEmpty) {
       return const AnalysisResult(
         status: SafetyStatus.warning,
@@ -121,13 +119,35 @@ class GlutenAnalyzer {
       );
     }
 
+    final mainBuffer = StringBuffer();
+    final traceBuffer = StringBuffer(normalizedTraces);
+
+    for (final sentence in normalizedIngredients.split(RegExp(r'[.\n;]'))) {
+      int earliestTraceIdx = -1;
+      for (final pattern in _tracePatterns) {
+        final idx = sentence.indexOf(pattern);
+        if (idx != -1 && (earliestTraceIdx == -1 || idx < earliestTraceIdx)) {
+          earliestTraceIdx = idx;
+        }
+      }
+
+      if (earliestTraceIdx != -1) {
+        mainBuffer.write(' ${sentence.substring(0, earliestTraceIdx)}');
+        traceBuffer.write(' ${sentence.substring(earliestTraceIdx)}');
+      } else {
+        mainBuffer.write(' $sentence');
+      }
+    }
+
+    final mainIngredients = mainBuffer.toString();
+    final allTraces = traceBuffer.toString();
+
     final List<String> foundDangers = [];
     _dangerKeywords.forEach((key, turkishLabel) {
-      // "glutensiz" ifadesi içinde geçen "gluten" kelimesini yanlış yakalamamak için koruma
-      if (key == 'gluten' && _glutenFreeClaims.any((c) => normalizedIngredients.contains(c))) {
+      if (key == 'gluten' && _glutenFreeClaims.any((c) => mainIngredients.contains(c))) {
         return;
       }
-      if (normalizedIngredients.contains(key) && !foundDangers.contains(turkishLabel)) {
+      if (mainIngredients.contains(key) && !foundDangers.contains(turkishLabel)) {
         foundDangers.add(turkishLabel);
       }
     });
@@ -141,18 +161,17 @@ class GlutenAnalyzer {
       );
     }
 
-    // Çapraz bulaşma ve şüpheli bileşenler
     final List<String> foundWarnings = [];
 
     for (final pattern in _tracePatterns) {
-      if (fullText.contains(pattern)) {
+      if (allTraces.contains(pattern)) {
         foundWarnings.add('Çapraz bulaşma / iz miktarda uyarısı ("$pattern")');
         break;
       }
     }
 
     _suspiciousKeywords.forEach((key, turkishLabel) {
-      if (normalizedIngredients.contains(key) && !foundWarnings.contains(turkishLabel)) {
+      if (mainIngredients.contains(key) && !foundWarnings.contains(turkishLabel)) {
         foundWarnings.add(turkishLabel);
       }
     });
