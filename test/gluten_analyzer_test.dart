@@ -191,6 +191,31 @@ void main() {
       );
       expect(r.status, SafetyStatus.likelySafe);
     });
+    test('grano saraceno -> AÇIK YEŞİL', () {
+      final r = GlutenAnalyzer.analyze(
+        ingredientsText: 'Ingredienti: farina di grano saraceno, acqua, sale.',
+      );
+      expect(r.status, SafetyStatus.likelySafe);
+    });
+    test('trigo sarraceno -> AÇIK YEŞİL', () {
+      final r = GlutenAnalyzer.analyze(
+        ingredientsText: 'Ingredientes: harina de trigo sarraceno, agua, sal.',
+      );
+      expect(r.status, SafetyStatus.likelySafe);
+    });
+    test('grano saraceno + grano tenero -> KIRMIZI', () {
+      final r = GlutenAnalyzer.analyze(
+        ingredientsText: 'Ingredienti: farina di grano saraceno, '
+            'farina di grano tenero, acqua.',
+      );
+      expect(r.status, SafetyStatus.danger);
+    });
+    test('trigo duro -> KIRMIZI', () {
+      final r = GlutenAnalyzer.analyze(
+        ingredientsText: 'Ingredientes: sémola de trigo duro, agua.',
+      );
+      expect(r.status, SafetyStatus.danger);
+    });
     test('maltodekstrin -> AÇIK YEŞİL', () {
       final r = GlutenAnalyzer.analyze(
         ingredientsText: '$_hŞeker, maltodekstrin, kakao, aroma verici.',

@@ -169,6 +169,13 @@ class GlutenAnalyzer {
   ];
 
 
+  // tahıl kelimesi + bu kelime = karabuğday (glütensiz)
+  static const Map<String, String> _buckwheatQualifiers = {
+    'ble': 'noir',
+    'grano': 'saraceno',
+    'trigo': 'sarraceno',
+  };
+
   static const List<String> _exemptHeads = [
     'glukoz', 'glikoz', 'glucose', 'glukose', 'glucosio', 'glucosa',
     'isoglukoz', 'isoglucose', 'dekstroz', 'dextrose', 'dextrosio', 'dextrosa',
@@ -372,10 +379,11 @@ class GlutenAnalyzer {
 
         for (final rule in _rules) {
           if (!rule.matches(tok)) continue;
-          // Fransızca "blé noir" = karabuğday (glütensiz).
-          if (rule.key == 'ble' &&
+          // "blé noir", "grano saraceno", "trigo sarraceno" = karabuğday
+          final buckwheatWord = _buckwheatQualifiers[rule.key];
+          if (buckwheatWord != null &&
               i + 1 < tokens.length &&
-              tokens[i + 1].text == 'noir') {
+              tokens[i + 1].text == buckwheatWord) {
             break;
           }
           if (applyExemptions &&
