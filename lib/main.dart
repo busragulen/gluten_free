@@ -1,13 +1,31 @@
-import 'dart:convert';
-import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'config.dart';
+import 'screens/admin_screen.dart';
+import 'screens/label_result_screen.dart';
+import 'screens/label_scan_screen.dart';
+import 'screens/report_screen.dart';
 import 'services/gluten_analyzer.dart';
 import 'services/history_service.dart';
-import 'services/ocr_service.dart';
+import 'services/product_repository.dart';
+import 'services/submission_service.dart';
+import 'widgets/result_card.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (AppConfig.hasSupabase) {
+    try {
+      await Supabase.initialize(
+        url: AppConfig.supabaseUrl,
+        publishableKey: AppConfig.supabaseKey,
+      );
+    } catch (e) {
+      debugPrint('Supabase başlatılamadı: $e');
+    }
+  }
   runApp(MaterialApp(
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
@@ -17,6 +35,10 @@ void main() {
     home: const ScannerScreen(),
   ));
 }
+
+const Duration kSameBarcodeCooldown = Duration(seconds: 4);
+
+enum _SheetAction { ocr, report }
 
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
@@ -30,201 +52,349 @@ class _ScannerScreenState extends State<ScannerScreen> {
   bool _isProcessing = false;
   bool _isTorchOn = false;
 
+  String? _lastBarcode;
+  DateTime _ignoreSameBarcodeUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _showDisclaimerIfNeeded());
+  }
+
   @override
   void dispose() {
     _scannerController.dispose();
     super.dispose();
   }
 
-  Future<void> _checkBarcode(String barcode) async {
-    if (_isProcessing) return;
-    setState(() => _isProcessing = true);
-
-    try {
-      final url = Uri.parse('https://world.openfoodfacts.org/api/v0/product/$barcode.json');
-      final response = await http.get(url);
-
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        if (data['status'] == 1) {
-          final product = data['product'];
-          final String name = product['product_name'] ?? 'İsimsiz Ürün';
-          final String ingredients = (product['ingredients_text_tr'] ??
-                  product['ingredients_text'] ??
-                  '')
-              .toString();
-          final String traces = (product['traces'] ?? '').toString();
-
-          final result = GlutenAnalyzer.analyze(
-            ingredientsText: ingredients,
-            tracesText: traces,
-          );
-
-          await HistoryService.addRecord(ScanHistoryItem(
-            productName: name,
-            status: result.status,
-            title: result.title,
-            detectedItems: result.detectedItems,
-            scannedAt: DateTime.now(),
-          ));
-
-          if (!mounted) return;
-          _showAnalysisSheet(productName: name, result: result);
-        } else {
-          if (!mounted) return;
-          _showNotFoundSheet(barcode);
-        }
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Bağlantı hatası. İçindekiler (OCR) ile tarayabilirsiniz.')),
-      );
-      setState(() => _isProcessing = false);
-    }
+  void _finishProcessing() {
+    _ignoreSameBarcodeUntil = DateTime.now().add(kSameBarcodeCooldown);
+    if (mounted) setState(() => _isProcessing = false);
   }
 
-  Future<void> _scanWithOcr({ImageSource source = ImageSource.camera}) async {
-    if (_isProcessing) return;
-    setState(() => _isProcessing = true);
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
 
+  Future<void> _showDisclaimerIfNeeded() async {
+    const key = 'disclaimer_accepted_v1';
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(key) == true || !mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Önemli Bilgilendirme'),
+        content: const Text(
+          '$kDisclaimer\n\n'
+          'Sonuçlar ambalaj metnine ve veritabanı kayıtlarına dayanır; '
+          'okuma hataları veya güncel olmayan veriler olabilir. Emin '
+          'olunamayan durumlarda uygulama sarı uyarı gösterir.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Anladım'),
+          ),
+        ],
+      ),
+    );
+    await prefs.setBool(key, true);
+  }
+
+  // barkod kamerası açıkken ikinci kamera oturumu açılmasın
+  Future<T?> _pushPausingScanner<T>(Route<T> route) async {
     try {
-      final String? extractedText = await OcrService.scanIngredientsText(source: source);
-
-      if (extractedText == null) {
-        if (mounted) setState(() => _isProcessing = false);
-        return;
+      await _scannerController.stop();
+    } catch (e) {
+      debugPrint('Tarayıcı durdurulamadı: $e');
+    }
+    if (!mounted) return null;
+    final result = await Navigator.push<T>(context, route);
+    if (mounted) {
+      try {
+        await _scannerController.start();
+      } catch (e) {
+        debugPrint('Tarayıcı başlatılamadı: $e');
       }
+    }
+    return result;
+  }
 
-      final result = GlutenAnalyzer.analyze(ingredientsText: extractedText);
-
+  Future<void> _saveToHistory(String name, AnalysisResult result) async {
+    try {
       await HistoryService.addRecord(ScanHistoryItem(
-        productName: 'Etiket Taraması (OCR)',
+        productName: name,
         status: result.status,
         title: result.title,
         detectedItems: result.detectedItems,
         scannedAt: DateTime.now(),
       ));
-
-      if (!mounted) return;
-      _showAnalysisSheet(
-        productName: 'Etiket Taraması (OCR)',
-        result: result,
-      );
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Etiket okunamadı: $e')),
-      );
-      setState(() => _isProcessing = false);
+      debugPrint('Geçmiş kaydedilemedi: $e');
     }
   }
 
-  void _showNotFoundSheet(String barcode) {
-    showModalBottomSheet(
+  // barkod
+
+  void _onBarcodeDetected(String barcode) {
+    if (_isProcessing) return;
+    if (barcode == _lastBarcode &&
+        DateTime.now().isBefore(_ignoreSameBarcodeUntil)) {
+      return;
+    }
+    _lastBarcode = barcode;
+    _checkBarcode(barcode);
+  }
+
+  Future<void> _checkBarcode(String barcode) async {
+    if (_isProcessing) return;
+    setState(() => _isProcessing = true);
+
+    final lookup = await ProductRepository.lookup(barcode);
+    switch (lookup) {
+      case LookupFailed(:final timedOut):
+        _finishProcessing();
+        _showMessage(timedOut
+            ? 'İnternet bağlantısı yavaş. İçindekiler (OCR) ile tarayabilirsiniz.'
+            : 'Ürün veritabanına ulaşılamıyor. İçindekiler (OCR) ile tarayabilirsiniz.');
+      case LookupNotFound():
+        await _showNotFoundSheet(barcode);
+      case LookupFound(:final product):
+        final result = product.analyze();
+        await _saveToHistory(product.name, result);
+        await _showProductSheet(product, result);
+    }
+  }
+
+  Future<void> _showNotFoundSheet(String barcode) async {
+    if (!mounted) {
+      _finishProcessing();
+      return;
+    }
+    final action = await showModalBottomSheet<_SheetAction>(
       context: context,
       backgroundColor: Colors.amber.shade800,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (context) => Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Ürün Veritabanında Yok',
-              style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Barkod ($barcode) kayıtlı değil. Ürünü çevirip içindekiler kısmını kamerayla tarayabilirsiniz.',
-              style: const TextStyle(color: Colors.white, fontSize: 15),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                icon: const Icon(Icons.document_scanner),
-                label: const Text('İçindekiler Kısmını Tara (OCR)'),
-                onPressed: () {
-                  Navigator.pop(context);
-                  _scanWithOcr(source: ImageSource.camera);
-                },
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Ürün Veritabanında Yok',
+                style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold),
               ),
-            ),
-          ],
+              const SizedBox(height: 8),
+              Text(
+                'Barkod ($barcode) kayıtlı değil. Ürünü çevirip içindekiler '
+                'kısmını kamerayla tarayabilirsiniz.',
+                style: const TextStyle(color: Colors.white, fontSize: 15),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.document_scanner),
+                  label: const Text('İçindekiler Kısmını Tara (OCR)'),
+                  onPressed: () => Navigator.pop(context, _SheetAction.ocr),
+                ),
+              ),
+              if (AppConfig.hasSupabase) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Colors.white),
+                    ),
+                    icon: const Icon(Icons.add_box_outlined),
+                    label: const Text('Ürünü Veritabanına Bildir'),
+                    onPressed: () =>
+                        Navigator.pop(context, _SheetAction.report),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
-    ).whenComplete(() {
-      if (mounted) setState(() => _isProcessing = false);
-    });
+    );
+    _finishProcessing();
+    switch (action) {
+      case _SheetAction.ocr:
+        await _scanLabel(barcode: barcode);
+      case _SheetAction.report:
+        await _openReport(barcode: barcode, kind: SubmissionKind.missing);
+      case null:
+        break;
+    }
   }
 
-  void _showAnalysisSheet({
-    required String productName,
-    required AnalysisResult result,
-  }) {
-    final Color bgColor = switch (result.status) {
-      SafetyStatus.safe => Colors.green.shade700,
-      SafetyStatus.warning => Colors.amber.shade800,
-      SafetyStatus.danger => Colors.red.shade700,
+  Future<void> _showProductSheet(
+      ProductInfo product, AnalysisResult result) async {
+    if (!mounted) {
+      _finishProcessing();
+      return;
+    }
+    final sourceLine = switch (product.source) {
+      ProductSource.verified => product.verifiedAt == null
+          ? 'Doğrulanmış kayıt'
+          : 'Doğrulanmış kayıt · Son doğrulama: ${formatDate(product.verifiedAt!)}',
+      ProductSource.openFoodFacts =>
+        'Kaynak: Open Food Facts (doğrulanmamış)',
     };
+    final title = product.brand == null
+        ? product.name
+        : '${product.name} · ${product.brand}';
 
-    showModalBottomSheet(
+    final action = await showModalBottomSheet<_SheetAction>(
       context: context,
-      backgroundColor: bgColor,
+      backgroundColor: statusColor(result.status),
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (context) => Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              result.title,
-              style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              productName,
-              style: const TextStyle(color: Colors.white70, fontSize: 15, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 12),
-            Text(result.summary, style: const TextStyle(color: Colors.white, fontSize: 15)),
-            if (result.detectedItems.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              const Text(
-                'Tespit Edilenler:',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
-              ...result.detectedItems.map(
-                (item) => Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text('• $item', style: const TextStyle(color: Colors.white, fontSize: 14)),
-                ),
-              ),
-            ],
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24.0),
+          child: ResultCard(
+            result: result,
+            productName: title,
+            sourceLine: sourceLine,
+            actions: [
+              ResultAction(
+                label: 'Yeni Ürün Tara',
+                icon: Icons.qr_code_scanner,
+                primary: true,
                 onPressed: () => Navigator.pop(context),
-                child: const Text('Yeni Ürün Tara'),
               ),
-            ),
-          ],
+              ResultAction(
+                label: 'Ambalajdan Doğrula (OCR)',
+                icon: Icons.document_scanner,
+                onPressed: () => Navigator.pop(context, _SheetAction.ocr),
+              ),
+              if (AppConfig.hasSupabase)
+                ResultAction(
+                  label: 'Hata Bildir / İçerik Değişmiş',
+                  icon: Icons.report_problem_outlined,
+                  onPressed: () =>
+                      Navigator.pop(context, _SheetAction.report),
+                ),
+            ],
+          ),
         ),
       ),
-    ).whenComplete(() {
-      if (mounted) setState(() => _isProcessing = false);
-    });
+    );
+    _finishProcessing();
+    switch (action) {
+      case _SheetAction.ocr:
+        await _scanLabel(barcode: product.barcode, productName: product.name);
+      case _SheetAction.report:
+        await _openReport(
+          barcode: product.barcode,
+          kind: SubmissionKind.correction,
+          productName: product.name,
+        );
+      case null:
+        break;
+    }
   }
+
+  // içindekiler (canlı ocr)
+
+  Future<void> _scanLabel({String? barcode, String? productName}) async {
+    if (_isProcessing) return;
+    setState(() => _isProcessing = true);
+    try {
+      while (mounted) {
+        final capture = await _pushPausingScanner<LabelCapture>(
+          MaterialPageRoute(builder: (_) => const LabelScanScreen()),
+        );
+        final scan = capture?.scan;
+        if (capture == null || scan == null) return;
+
+        final result = GlutenAnalyzer.analyze(
+          ingredientsText: scan.text,
+          source: AnalysisSource.ocr,
+          ocrConfidence: scan.confidence,
+        );
+        final name = productName ?? 'Etiket Taraması (OCR)';
+        await _saveToHistory(name, result);
+
+        final action = await _pushPausingScanner<LabelResultAction>(
+          MaterialPageRoute(
+            builder: (_) => LabelResultScreen(
+              imagePath: capture.imagePath,
+              scan: scan,
+              result: result,
+              productName: name,
+              canReport: barcode != null &&
+                  capture.fromCamera &&
+                  AppConfig.hasSupabase,
+            ),
+          ),
+        );
+        if (action == LabelResultAction.retake) continue;
+        if (action == LabelResultAction.report && barcode != null) {
+          await _openReport(
+            barcode: barcode,
+            kind: SubmissionKind.missing,
+            productName: productName,
+            ingredientsPhotoPath: capture.imagePath,
+            ocrText: scan.text,
+          );
+        }
+        return;
+      }
+    } finally {
+      _finishProcessing();
+    }
+  }
+
+  Future<void> _openReport({
+    required String barcode,
+    required SubmissionKind kind,
+    String? productName,
+    String? ingredientsPhotoPath,
+    String? ocrText,
+  }) async {
+    final sent = await _pushPausingScanner<bool>(
+      MaterialPageRoute(
+        builder: (_) => ReportScreen(
+          barcode: barcode,
+          kind: kind,
+          productName: productName,
+          ingredientsPhotoPath: ingredientsPhotoPath,
+          ocrText: ocrText,
+        ),
+      ),
+    );
+    if (sent == true) {
+      _showMessage('Teşekkürler! Bildiriminiz incelemeye alındı.');
+    }
+  }
+
+  void _openAdmin() {
+    if (!AppConfig.hasSupabase) return;
+    _pushPausingScanner<void>(
+      MaterialPageRoute(builder: (_) => const AdminScreen()),
+    );
+  }
+
+  // geçmiş
 
   void _openHistorySheet() async {
     final history = await HistoryService.getHistory();
@@ -272,24 +442,14 @@ class _ScannerScreenState extends State<ScannerScreen> {
                       separatorBuilder: (_, _) => const Divider(height: 1),
                       itemBuilder: (context, index) {
                         final item = history[index];
-                        final Color statusColor = switch (item.status) {
-                          SafetyStatus.safe => Colors.green.shade700,
-                          SafetyStatus.warning => Colors.amber.shade800,
-                          SafetyStatus.danger => Colors.red.shade700,
-                        };
                         return ListTile(
                           leading: CircleAvatar(
-                            backgroundColor: statusColor,
-                            child: Icon(
-                              item.status == SafetyStatus.safe
-                                  ? Icons.check
-                                  : item.status == SafetyStatus.warning
-                                      ? Icons.warning_amber
-                                      : Icons.close,
-                              color: Colors.white,
-                            ),
+                            backgroundColor: statusColor(item.status),
+                            child: Icon(statusIcon(item.status),
+                                color: Colors.white),
                           ),
-                          title: Text(item.productName, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          title: Text(item.productName,
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
                           subtitle: Text(
                             item.detectedItems.isNotEmpty
                                 ? item.detectedItems.join(', ')
@@ -317,11 +477,10 @@ class _ScannerScreenState extends State<ScannerScreen> {
             onDetect: (capture) {
               final barcodes = capture.barcodes;
               if (barcodes.isNotEmpty && barcodes.first.rawValue != null) {
-                _checkBarcode(barcodes.first.rawValue!);
+                _onBarcodeDetected(barcodes.first.rawValue!);
               }
             },
           ),
-
           Center(
             child: Container(
               width: 260,
@@ -332,7 +491,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
               ),
             ),
           ),
-
+          if (_isProcessing) const Center(child: CircularProgressIndicator()),
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -344,15 +503,20 @@ class _ScannerScreenState extends State<ScannerScreen> {
                     icon: const Icon(Icons.history),
                     onPressed: _openHistorySheet,
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: const Text(
-                      'Barkodu çerçeveye hizalayın',
-                      style: TextStyle(color: Colors.white, fontSize: 13),
+                  // uzun basınca yönetim ekranı
+                  GestureDetector(
+                    onLongPress: _openAdmin,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Text(
+                        'Barkodu çerçeveye hizalayın',
+                        style: TextStyle(color: Colors.white, fontSize: 13),
+                      ),
                     ),
                   ),
                   IconButton.filledTonal(
@@ -367,30 +531,19 @@ class _ScannerScreenState extends State<ScannerScreen> {
               ),
             ),
           ),
-
           SafeArea(
             child: Align(
               alignment: Alignment.bottomCenter,
               child: Padding(
                 padding: const EdgeInsets.all(20.0),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                      ),
-                      icon: const Icon(Icons.document_scanner),
-                      label: const Text('İçindekiler Tara (OCR)'),
-                      onPressed: () => _scanWithOcr(source: ImageSource.camera),
-                    ),
-                    const SizedBox(width: 12),
-                    IconButton.filled(
-                      tooltip: 'Galeriden Etiket Seç',
-                      icon: const Icon(Icons.photo_library),
-                      onPressed: () => _scanWithOcr(source: ImageSource.gallery),
-                    ),
-                  ],
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                  ),
+                  icon: const Icon(Icons.document_scanner),
+                  label: const Text('İçindekiler Tara (OCR)'),
+                  onPressed: () => _scanLabel(),
                 ),
               ),
             ),

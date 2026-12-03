@@ -3,6 +3,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'gluten_analyzer.dart';
 
 class ScanHistoryItem {
+
+  static const int schemaVersion = 2;
+
   final String productName;
   final SafetyStatus status;
   final String title;
@@ -18,6 +21,7 @@ class ScanHistoryItem {
   });
 
   Map<String, dynamic> toJson() => {
+        'v': schemaVersion,
         'productName': productName,
         'status': status.name,
         'title': title,
@@ -26,12 +30,16 @@ class ScanHistoryItem {
       };
 
   factory ScanHistoryItem.fromJson(Map<String, dynamic> json) {
+    var status = SafetyStatus.values.firstWhere(
+      (e) => e.name == json['status'],
+      orElse: () => SafetyStatus.warning,
+    );
+    if (json['v'] == null && status == SafetyStatus.safe) {
+      status = SafetyStatus.likelySafe;
+    }
     return ScanHistoryItem(
       productName: json['productName'] ?? 'İsimsiz Ürün',
-      status: SafetyStatus.values.firstWhere(
-        (e) => e.name == json['status'],
-        orElse: () => SafetyStatus.warning,
-      ),
+      status: status,
       title: json['title'] ?? '',
       detectedItems: List<String>.from(json['detectedItems'] ?? []),
       scannedAt: DateTime.tryParse(json['scannedAt'] ?? '') ?? DateTime.now(),
@@ -45,9 +53,14 @@ class HistoryService {
   static Future<List<ScanHistoryItem>> getHistory() async {
     final prefs = await SharedPreferences.getInstance();
     final List<String> rawList = prefs.getStringList(_storageKey) ?? [];
-    return rawList
-        .map((item) => ScanHistoryItem.fromJson(json.decode(item)))
-        .toList();
+    final items = <ScanHistoryItem>[];
+    for (final raw in rawList) {
+      try {
+        items.add(ScanHistoryItem.fromJson(json.decode(raw)));
+      } catch (_) {
+      }
+    }
+    return items;
   }
 
   static Future<void> addRecord(ScanHistoryItem item) async {
