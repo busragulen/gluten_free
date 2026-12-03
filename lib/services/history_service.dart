@@ -49,9 +49,15 @@ class ScanHistoryItem {
 
 class HistoryService {
   static const String _storageKey = 'scan_history_v1';
+  static const int maxItems = 50;
 
-  static Future<List<ScanHistoryItem>> getHistory() async {
-    final prefs = await SharedPreferences.getInstance();
+  final Future<SharedPreferences> Function() _prefs;
+
+  HistoryService({Future<SharedPreferences> Function()? prefs})
+      : _prefs = prefs ?? SharedPreferences.getInstance;
+
+  Future<List<ScanHistoryItem>> getHistory() async {
+    final prefs = await _prefs();
     final List<String> rawList = prefs.getStringList(_storageKey) ?? [];
     final items = <ScanHistoryItem>[];
     for (final raw in rawList) {
@@ -63,16 +69,18 @@ class HistoryService {
     return items;
   }
 
-  static Future<void> addRecord(ScanHistoryItem item) async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> addRecord(ScanHistoryItem item) async {
+    final prefs = await _prefs();
     final List<String> rawList = prefs.getStringList(_storageKey) ?? [];
     rawList.insert(0, json.encode(item.toJson())); // En yeni en üstte
-    if (rawList.length > 50) rawList.removeLast(); // Son 50 taramayı tut
+    while (rawList.length > maxItems) {
+      rawList.removeLast();
+    }
     await prefs.setStringList(_storageKey, rawList);
   }
 
-  static Future<void> clearHistory() async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> clearHistory() async {
+    final prefs = await _prefs();
     await prefs.remove(_storageKey);
   }
 }

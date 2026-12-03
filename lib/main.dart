@@ -8,6 +8,7 @@ import 'screens/admin_screen.dart';
 import 'screens/label_result_screen.dart';
 import 'screens/label_scan_screen.dart';
 import 'screens/report_screen.dart';
+import 'services/app_services.dart';
 import 'services/gluten_analyzer.dart';
 import 'services/history_service.dart';
 import 'services/product_repository.dart';
@@ -26,14 +27,25 @@ Future<void> main() async {
       debugPrint('Supabase başlatılamadı: $e');
     }
   }
-  runApp(MaterialApp(
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      colorSchemeSeed: const Color(0xFF1B5E20),
-      useMaterial3: true,
-    ),
-    home: const ScannerScreen(),
-  ));
+  runApp(GlutenFreeApp(services: AppServices.live()));
+}
+
+class GlutenFreeApp extends StatelessWidget {
+  final AppServices services;
+  const GlutenFreeApp({super.key, required this.services});
+
+  @override
+  Widget build(BuildContext context) => ServicesScope(
+        services: services,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            colorSchemeSeed: const Color(0xFF1B5E20),
+            useMaterial3: true,
+          ),
+          home: const ScannerScreen(),
+        ),
+      );
 }
 
 const Duration kSameBarcodeCooldown = Duration(seconds: 4);
@@ -50,7 +62,6 @@ class ScannerScreen extends StatefulWidget {
 class _ScannerScreenState extends State<ScannerScreen> {
   final MobileScannerController _scannerController = MobileScannerController();
   bool _isProcessing = false;
-  bool _isTorchOn = false;
 
   String? _lastBarcode;
   DateTime _ignoreSameBarcodeUntil = DateTime.fromMillisecondsSinceEpoch(0);
@@ -67,6 +78,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
     _scannerController.dispose();
     super.dispose();
   }
+
+  AppServices get _services => ServicesScope.of(context);
 
   void _finishProcessing() {
     _ignoreSameBarcodeUntil = DateTime.now().add(kSameBarcodeCooldown);
@@ -127,7 +140,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
   Future<void> _saveToHistory(String name, AnalysisResult result) async {
     try {
-      await HistoryService.addRecord(ScanHistoryItem(
+      await _services.history.addRecord(ScanHistoryItem(
         productName: name,
         status: result.status,
         title: result.title,
@@ -155,7 +168,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
     if (_isProcessing) return;
     setState(() => _isProcessing = true);
 
-    final lookup = await ProductRepository.lookup(barcode);
+    final lookup = await _services.products.lookup(barcode);
     switch (lookup) {
       case LookupFailed(:final timedOut):
         _finishProcessing();
@@ -164,10 +177,11 @@ class _ScannerScreenState extends State<ScannerScreen> {
             : 'Ürün veritabanına ulaşılamıyor. İçindekiler (OCR) ile tarayabilirsiniz.');
       case LookupNotFound():
         await _showNotFoundSheet(barcode);
-      case LookupFound(:final product):
+      case LookupFound(:final product, :final offlineCachedAt):
         final result = product.analyze();
         await _saveToHistory(product.name, result);
-        await _showProductSheet(product, result);
+        await _showProductSheet(product, result,
+            offlineCachedAt: offlineCachedAt);
     }
   }
 
@@ -244,7 +258,10 @@ class _ScannerScreenState extends State<ScannerScreen> {
   }
 
   Future<void> _showProductSheet(
-      ProductInfo product, AnalysisResult result) async {
+    ProductInfo product,
+    AnalysisResult result, {
+    DateTime? offlineCachedAt,
+  }) async {
     if (!mounted) {
       _finishProcessing();
       return;
@@ -256,6 +273,10 @@ class _ScannerScreenState extends State<ScannerScreen> {
       ProductSource.openFoodFacts =>
         'Kaynak: Open Food Facts (doğrulanmamış)',
     };
+    final sourceText = offlineCachedAt == null
+        ? sourceLine
+        : '$sourceLine\nÇevrimdışı: ${formatDate(offlineCachedAt)} tarihli '
+            'kayıt gösteriliyor, güncel olmayabilir.';
     final title = product.brand == null
         ? product.name
         : '${product.name} · ${product.brand}';
@@ -273,7 +294,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
           child: ResultCard(
             result: result,
             productName: title,
-            sourceLine: sourceLine,
+            sourceLine: sourceText,
             actions: [
               ResultAction(
                 label: 'Yeni Ürün Tara',
@@ -394,10 +415,18 @@ class _ScannerScreenState extends State<ScannerScreen> {
     );
   }
 
+  Future<void> _toggleTorch() async {
+    try {
+      await _scannerController.toggleTorch();
+    } catch (e) {
+      debugPrint('Flaş değiştirilemedi: $e');
+    }
+  }
+
   // geçmiş
 
   void _openHistorySheet() async {
-    final history = await HistoryService.getHistory();
+    final history = await _services.history.getHistory();
     if (!mounted) return;
 
     showModalBottomSheet(
@@ -424,7 +453,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
                   if (history.isNotEmpty)
                     TextButton(
                       onPressed: () async {
-                        await HistoryService.clearHistory();
+                        await _services.history.clearHistory();
                         if (context.mounted) Navigator.pop(context);
                       },
                       child: const Text('Temizle'),
@@ -519,12 +548,22 @@ class _ScannerScreenState extends State<ScannerScreen> {
                       ),
                     ),
                   ),
-                  IconButton.filledTonal(
-                    tooltip: 'Flaş',
-                    icon: Icon(_isTorchOn ? Icons.flash_on : Icons.flash_off),
-                    onPressed: () {
-                      _scannerController.toggleTorch();
-                      setState(() => _isTorchOn = !_isTorchOn);
+                  // flaş göstergesi kameranın gerçek durumunu izler
+                  ValueListenableBuilder<MobileScannerState>(
+                    valueListenable: _scannerController,
+                    builder: (context, state, _) {
+                      final torch = state.torchState;
+                      return IconButton.filledTonal(
+                        tooltip: 'Flaş',
+                        icon: Icon(switch (torch) {
+                          TorchState.on => Icons.flash_on,
+                          TorchState.auto => Icons.flash_auto,
+                          _ => Icons.flash_off,
+                        }),
+                        onPressed: torch == TorchState.unavailable
+                            ? null
+                            : _toggleTorch,
+                      );
                     },
                   ),
                 ],

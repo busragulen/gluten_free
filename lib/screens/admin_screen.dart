@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config.dart';
+import '../services/app_services.dart';
 import '../services/submission_service.dart';
 import '../widgets/result_card.dart';
 
@@ -19,11 +20,20 @@ class _AdminScreenState extends State<AdminScreen> {
   bool? _isAdmin;
   List<Submission> _items = const [];
   String? _error;
+  bool _started = false;
+
+  AdminService get _admin => ServicesScope.of(context).admin;
 
   @override
-  void initState() {
-    super.initState();
-    if (AppConfig.hasSupabase && AdminService.currentUser != null) _refresh();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (AppConfig.hasSupabase && _admin.currentUser != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refresh();
+      });
+    }
   }
 
   @override
@@ -39,7 +49,7 @@ class _AdminScreenState extends State<AdminScreen> {
       _error = null;
     });
     try {
-      await AdminService.signIn(_email.text, _password.text);
+      await _admin.signIn(_email.text, _password.text);
       _password.clear();
       await _refresh();
     } on AuthException catch (e) {
@@ -58,8 +68,8 @@ class _AdminScreenState extends State<AdminScreen> {
   Future<void> _refresh() async {
     setState(() => _loading = true);
     try {
-      final admin = await AdminService.isAdmin();
-      final items = admin ? await AdminService.pending() : <Submission>[];
+      final admin = await _admin.isAdmin();
+      final items = admin ? await _admin.pending() : <Submission>[];
       if (!mounted) return;
       setState(() {
         _isAdmin = admin;
@@ -77,7 +87,7 @@ class _AdminScreenState extends State<AdminScreen> {
   }
 
   Future<void> _signOut() async {
-    await AdminService.signOut();
+    await _admin.signOut();
     if (!mounted) return;
     setState(() {
       _isAdmin = null;
@@ -87,7 +97,8 @@ class _AdminScreenState extends State<AdminScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final signedIn = AdminService.currentUser != null;
+    final signedIn =
+        AppConfig.hasSupabase && _admin.currentUser != null;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Yönetim'),
@@ -206,12 +217,16 @@ class _AdminReviewScreenState extends State<AdminReviewScreen> {
   bool _busy = false;
   final Map<String, Future<String>> _urls = {};
 
+  AdminService get _admin => ServicesScope.of(context).admin;
+
   @override
   void initState() {
     super.initState();
     _ingredients.addListener(_onChanged);
     _traces.addListener(_onChanged);
-    _loadExisting();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadExisting();
+    });
   }
 
   @override
@@ -227,7 +242,7 @@ class _AdminReviewScreenState extends State<AdminReviewScreen> {
 
   Future<void> _loadExisting() async {
     try {
-      final row = await AdminService.existingProduct(widget.submission.barcode);
+      final row = await _admin.existingProduct(widget.submission.barcode);
       if (row == null || !mounted) return;
       setState(() {
         if (_name.text.isEmpty) _name.text = '${row['name'] ?? ''}';
@@ -245,7 +260,7 @@ class _AdminReviewScreenState extends State<AdminReviewScreen> {
   }
 
   Future<String> _url(String key) =>
-      _urls.putIfAbsent(key, () => AdminService.photoUrl(key));
+      _urls.putIfAbsent(key, () => _admin.photoUrl(key));
 
   Future<void> _approve() async {
     if (_name.text.trim().isEmpty || _ingredients.text.trim().isEmpty) {
@@ -256,7 +271,7 @@ class _AdminReviewScreenState extends State<AdminReviewScreen> {
     }
     setState(() => _busy = true);
     try {
-      await AdminService.approve(
+      await _admin.approve(
         submission: widget.submission,
         name: _name.text,
         brand: _brand.text,
@@ -267,29 +282,41 @@ class _AdminReviewScreenState extends State<AdminReviewScreen> {
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       debugPrint('Onaylanamadı: $e');
-      if (!mounted) return;
-      setState(() => _busy = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Kaydedilemedi.')),
-      );
+      _onReviewError(e, 'Kaydedilemedi.');
     }
   }
 
   Future<void> _reject() async {
     setState(() => _busy = true);
     try {
-      await AdminService.reject(widget.submission);
+      await _admin.reject(widget.submission);
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       debugPrint('Reddedilemedi: $e');
-      if (mounted) setState(() => _busy = false);
+      _onReviewError(e, 'Reddedilemedi.');
     }
+  }
+
+  // başka bir yönetici önce davrandıysa listeye dön
+  void _onReviewError(Object error, String fallback) {
+    if (!mounted) return;
+    if (AdminService.isAlreadyReviewed(error)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Bu bildirim zaten incelenmiş.')),
+      );
+      Navigator.pop(context, true);
+      return;
+    }
+    setState(() => _busy = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(fallback)),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final s = widget.submission;
-    final preview = AdminService.preview(
+    final preview = _admin.preview(
       ingredientsText: _ingredients.text,
       tracesText: _traces.text,
       glutenFreeClaim: _claim,

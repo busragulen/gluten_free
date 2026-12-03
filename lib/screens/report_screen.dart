@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../config.dart';
+import '../services/app_services.dart';
 import '../services/submission_service.dart';
 import 'label_scan_screen.dart';
 
@@ -88,7 +89,7 @@ class _ReportScreenState extends State<ReportScreen> {
     }
     setState(() => _sending = true);
     try {
-      await SubmissionService.submit(
+      await ServicesScope.of(context).submissions.submit(
         barcode: widget.barcode,
         kind: widget.kind,
         ingredientsPhotoPath: ingredients,
@@ -99,13 +100,12 @@ class _ReportScreenState extends State<ReportScreen> {
       );
       if (!mounted) return;
       Navigator.pop(context, true);
-    } catch (e) {
+    } on SubmissionException catch (e) {
       debugPrint('Bildirim gönderilemedi: $e');
       if (!mounted) return;
       setState(() => _sending = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('Bildirim gönderilemedi. İnternet bağlantınızı kontrol edin.')),
+        SnackBar(content: Text(e.userMessage)),
       );
     }
   }

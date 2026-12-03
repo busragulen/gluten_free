@@ -46,12 +46,67 @@ class Submission {
       );
 }
 
+enum SubmissionError {
+  // supabase yapılandırılmamış veya anonim oturum kapalı
+  unavailable,
+  // kullanıcı/saat veya günlük sınır aşıldı
+  rateLimited,
+  // bu barkod için çok fazla bekleyen bildirim var
+  queueFull,
+  // sunucu isteği reddetti (yol/izin)
+  rejected,
+  network,
+}
+
+class SubmissionException implements Exception {
+  final SubmissionError error;
+  final Object? cause;
+  const SubmissionException(this.error, [this.cause]);
+
+  String get userMessage => switch (error) {
+        SubmissionError.unavailable =>
+          'Bildirim servisi şu anda kullanılamıyor.',
+        SubmissionError.rateLimited =>
+          'Kısa sürede çok fazla bildirim gönderdiniz. Lütfen daha sonra '
+              'tekrar deneyin.',
+        SubmissionError.queueFull =>
+          'Bu ürün için zaten incelenmeyi bekleyen bildirimler var. '
+              'Teşekkürler!',
+        SubmissionError.rejected => 'Bildirim kabul edilmedi.',
+        SubmissionError.network =>
+          'Bildirim gönderilemedi. İnternet bağlantınızı kontrol edin.',
+      };
+
+  @override
+  String toString() => 'SubmissionException($error, $cause)';
+}
+
+typedef SupabaseClientProvider = SupabaseClient Function();
+
+SupabaseClient _defaultClient() => Supabase.instance.client;
+
 class SubmissionService {
-  static const _bucket = 'submissions';
+  static const bucket = 'submissions';
 
-  static SupabaseClient get _db => Supabase.instance.client;
+  final SupabaseClientProvider _client;
+  final bool _enabled;
 
-  static Future<void> submit({
+  SubmissionService({SupabaseClientProvider? client, bool? enabled})
+      : _client = client ?? _defaultClient,
+        _enabled = enabled ?? AppConfig.hasSupabase;
+
+  // sunucudaki yol kuralıyla aynı: <uid>/<barkod>/<24 hex>/<dosya>.jpg
+  static String photoKey({
+    required String userId,
+    required String barcode,
+    required String folderId,
+    required String file,
+  }) {
+    final safeBarcode = barcode.replaceAll(RegExp(r'[^0-9A-Za-z]'), '');
+    return '$userId/$safeBarcode/$folderId/$file.jpg';
+  }
+
+  Future<void> submit({
     required String barcode,
     required SubmissionKind kind,
     required String ingredientsPhotoPath,
@@ -60,65 +115,121 @@ class SubmissionService {
     String? note,
     String? ocrText,
   }) async {
-    if (!AppConfig.hasSupabase) {
-      throw StateError('Supabase yapılandırılmamış');
+    if (!_enabled) {
+      throw const SubmissionException(SubmissionError.unavailable);
     }
-    final safeBarcode = barcode.replaceAll(RegExp(r'[^0-9A-Za-z]'), '');
-    final folder = '$safeBarcode/${_randomId()}';
+    try {
+      final db = _client();
+      final userId = await _ensureSession(db);
+      final folderId = randomId();
 
-    final ingredientsKey = '$folder/ingredients.jpg';
-    await _upload(ingredientsKey, ingredientsPhotoPath);
+      final ingredientsKey = photoKey(
+        userId: userId,
+        barcode: barcode,
+        folderId: folderId,
+        file: 'ingredients',
+      );
+      await _upload(db, ingredientsKey, ingredientsPhotoPath);
 
-    String? frontKey;
-    if (frontPhotoPath != null) {
-      frontKey = '$folder/front.jpg';
-      await _upload(frontKey, frontPhotoPath);
+      String? frontKey;
+      if (frontPhotoPath != null) {
+        frontKey = photoKey(
+          userId: userId,
+          barcode: barcode,
+          folderId: folderId,
+          file: 'front',
+        );
+        await _upload(db, frontKey, frontPhotoPath);
+      }
+
+      await db.from('submissions').insert({
+        'barcode': barcode,
+        'kind': kind.name,
+        'product_name': clip(productName, 200),
+        'note': clip(note, 1000),
+        'ocr_text': clip(ocrText, 8000),
+        'front_photo_path': frontKey,
+        'ingredients_photo_path': ingredientsKey,
+      });
+    } on SubmissionException {
+      rethrow;
+    } on PostgrestException catch (e) {
+      throw SubmissionException(mapPostgrestError(e), e);
+    } on StorageException catch (e) {
+      // yükleme politikası reddi: büyük olasılıkla saatlik dosya sınırı
+      final denied = e.statusCode == '403' || e.statusCode == '400';
+      throw SubmissionException(
+          denied ? SubmissionError.rateLimited : SubmissionError.network, e);
+    } on AuthException catch (e) {
+      throw SubmissionException(SubmissionError.unavailable, e);
+    } catch (e) {
+      throw SubmissionException(SubmissionError.network, e);
     }
-
-    await _db.from('submissions').insert({
-      'barcode': barcode,
-      'kind': kind.name,
-      'product_name': _clip(productName, 200),
-      'note': _clip(note, 1000),
-      'ocr_text': _clip(ocrText, 8000),
-      'front_photo_path': frontKey,
-      'ingredients_photo_path': ingredientsKey,
-    });
   }
 
-  static Future<void> _upload(String key, String localPath) async {
+  static SubmissionError mapPostgrestError(PostgrestException e) =>
+      switch (e.hint) {
+        'rate_limited' => SubmissionError.rateLimited,
+        'barcode_queue_full' => SubmissionError.queueFull,
+        _ => e.code == '42501'
+            ? SubmissionError.rejected
+            : SubmissionError.network,
+      };
+
+  // giriş yapmış yönetici varsa onu, yoksa cihaza özel anonim oturumu kullan
+  Future<String> _ensureSession(SupabaseClient db) async {
+    final current = db.auth.currentUser;
+    if (current != null) return current.id;
+    final response = await db.auth.signInAnonymously();
+    final user = response.user;
+    if (user == null) {
+      throw const SubmissionException(SubmissionError.unavailable);
+    }
+    return user.id;
+  }
+
+  Future<void> _upload(SupabaseClient db, String key, String localPath) async {
     final bytes = await File(localPath).readAsBytes();
-    await _db.storage.from(_bucket).uploadBinary(
+    await db.storage.from(bucket).uploadBinary(
           key,
           bytes,
           fileOptions: const FileOptions(contentType: 'image/jpeg'),
         );
   }
 
-  static String? _clip(String? s, int max) {
+  static String? clip(String? s, int max) {
     final t = s?.trim();
     if (t == null || t.isEmpty) return null;
     return t.length <= max ? t : t.substring(0, max);
   }
 
-  static String _randomId() {
+  static String randomId() {
     final r = Random.secure();
-    return List.generate(12, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0'))
-        .join();
+    return List.generate(
+        12, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
   }
 }
 
 class AdminService {
-  static SupabaseClient get _db => Supabase.instance.client;
+  final SupabaseClientProvider _client;
 
-  static User? get currentUser => _db.auth.currentUser;
+  AdminService({SupabaseClientProvider? client})
+      : _client = client ?? _defaultClient;
 
-  static Future<void> signIn(String email, String password) =>
+  SupabaseClient get _db => _client();
+
+  // anonim bildirim oturumu yönetici girişi sayılmaz
+  User? get currentUser {
+    final user = _db.auth.currentUser;
+    return (user == null || user.isAnonymous) ? null : user;
+  }
+
+  Future<void> signIn(String email, String password) =>
       _db.auth.signInWithPassword(email: email.trim(), password: password);
 
-  static Future<void> signOut() => _db.auth.signOut();
+  Future<void> signOut() => _db.auth.signOut();
 
-  static Future<bool> isAdmin() async {
+  Future<bool> isAdmin() async {
     final user = currentUser;
     if (user == null) return false;
     final row = await _db
@@ -129,7 +240,7 @@ class AdminService {
     return row != null;
   }
 
-  static Future<List<Submission>> pending() async {
+  Future<List<Submission>> pending() async {
     final rows = await _db
         .from('submissions')
         .select()
@@ -139,49 +250,40 @@ class AdminService {
     return rows.map(Submission.fromRow).toList();
   }
 
-  static Future<String> photoUrl(String key) =>
-      _db.storage.from('submissions').createSignedUrl(key, 3600);
+  Future<String> photoUrl(String key) =>
+      _db.storage.from(SubmissionService.bucket).createSignedUrl(key, 3600);
 
-  static Future<Map<String, dynamic>?> existingProduct(String barcode) =>
+  Future<Map<String, dynamic>?> existingProduct(String barcode) =>
       _db.from('products').select().eq('barcode', barcode).maybeSingle();
 
-  static Future<void> approve({
+  // ürün kaydı ve bildirim durumu sunucuda tek işlemde güncellenir
+  Future<void> approve({
     required Submission submission,
     required String name,
     required String ingredientsText,
     String? brand,
     String? tracesText,
     required bool glutenFreeClaim,
-  }) async {
-    final now = DateTime.now().toUtc().toIso8601String();
-    final reviewer = currentUser?.email;
-    await _db.from('products').upsert({
-      'barcode': submission.barcode,
-      'name': name.trim(),
-      'brand': (brand?.trim().isEmpty ?? true) ? null : brand!.trim(),
-      'ingredients_text': ingredientsText.trim(),
-      'traces_text':
-          (tracesText?.trim().isEmpty ?? true) ? null : tracesText!.trim(),
-      'gluten_free_claim': glutenFreeClaim,
-      'verified_by': reviewer,
-      'verified_at': now,
-      'updated_at': now,
-    });
-    await _markReviewed(submission.id, 'approved');
-  }
+  }) =>
+      _db.rpc('approve_submission', params: {
+        'p_submission_id': submission.id,
+        'p_name': name.trim(),
+        'p_ingredients_text': ingredientsText.trim(),
+        'p_brand': brand?.trim(),
+        'p_traces_text': tracesText?.trim(),
+        'p_gluten_free_claim': glutenFreeClaim,
+      });
 
-  static Future<void> reject(Submission submission) =>
-      _markReviewed(submission.id, 'rejected');
+  Future<void> reject(Submission submission) => _db.rpc(
+        'reject_submission',
+        params: {'p_submission_id': submission.id},
+      );
 
-  static Future<void> _markReviewed(String id, String status) =>
-      _db.from('submissions').update({
-        'status': status,
-        'reviewer': currentUser?.email,
-        'reviewed_at': DateTime.now().toUtc().toIso8601String(),
-      }).eq('id', id);
+  static bool isAlreadyReviewed(Object error) =>
+      error is PostgrestException && error.hint == 'already_reviewed';
 
   // onay öncesi önizleme
-  static AnalysisResult preview({
+  AnalysisResult preview({
     required String ingredientsText,
     String tracesText = '',
     required bool glutenFreeClaim,
