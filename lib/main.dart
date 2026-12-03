@@ -4,12 +4,17 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'services/gluten_analyzer.dart';
+import 'services/history_service.dart';
 import 'services/ocr_service.dart';
 
 void main() {
-  runApp(const MaterialApp(
+  runApp(MaterialApp(
     debugShowCheckedModeBanner: false,
-    home: ScannerScreen(),
+    theme: ThemeData(
+      colorSchemeSeed: const Color(0xFF1B5E20),
+      useMaterial3: true,
+    ),
+    home: const ScannerScreen(),
   ));
 }
 
@@ -21,7 +26,15 @@ class ScannerScreen extends StatefulWidget {
 }
 
 class _ScannerScreenState extends State<ScannerScreen> {
+  final MobileScannerController _scannerController = MobileScannerController();
   bool _isProcessing = false;
+  bool _isTorchOn = false;
+
+  @override
+  void dispose() {
+    _scannerController.dispose();
+    super.dispose();
+  }
 
   Future<void> _checkBarcode(String barcode) async {
     if (_isProcessing) return;
@@ -46,8 +59,19 @@ class _ScannerScreenState extends State<ScannerScreen> {
             ingredientsText: ingredients,
             tracesText: traces,
           );
+
+          await HistoryService.addRecord(ScanHistoryItem(
+            productName: name,
+            status: result.status,
+            title: result.title,
+            detectedItems: result.detectedItems,
+            scannedAt: DateTime.now(),
+          ));
+
+          if (!mounted) return;
           _showAnalysisSheet(productName: name, result: result);
         } else {
+          if (!mounted) return;
           _showNotFoundSheet(barcode);
         }
       }
@@ -68,15 +92,24 @@ class _ScannerScreenState extends State<ScannerScreen> {
       final String? extractedText = await OcrService.scanIngredientsText(source: source);
 
       if (extractedText == null) {
-        setState(() => _isProcessing = false);
+        if (mounted) setState(() => _isProcessing = false);
         return;
       }
 
       final result = GlutenAnalyzer.analyze(ingredientsText: extractedText);
+
+      await HistoryService.addRecord(ScanHistoryItem(
+        productName: 'Etiket Taraması (OCR)',
+        status: result.status,
+        title: result.title,
+        detectedItems: result.detectedItems,
+        scannedAt: DateTime.now(),
+      ));
+
+      if (!mounted) return;
       _showAnalysisSheet(
         productName: 'Etiket Taraması (OCR)',
         result: result,
-        rawText: extractedText,
       );
     } catch (e) {
       if (!mounted) return;
@@ -132,7 +165,6 @@ class _ScannerScreenState extends State<ScannerScreen> {
   void _showAnalysisSheet({
     required String productName,
     required AnalysisResult result,
-    String? rawText,
   }) {
     final Color bgColor = switch (result.status) {
       SafetyStatus.safe => Colors.green.shade700,
@@ -194,12 +226,94 @@ class _ScannerScreenState extends State<ScannerScreen> {
     });
   }
 
+  void _openHistorySheet() async {
+    final history = await HistoryService.getHistory();
+    if (!mounted) return;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.6,
+        maxChildSize: 0.9,
+        builder: (context, scrollController) => Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Tarama Geçmişi',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  if (history.isNotEmpty)
+                    TextButton(
+                      onPressed: () async {
+                        await HistoryService.clearHistory();
+                        if (context.mounted) Navigator.pop(context);
+                      },
+                      child: const Text('Temizle'),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: history.isEmpty
+                  ? const Center(child: Text('Henüz taranmış ürün yok.'))
+                  : ListView.separated(
+                      controller: scrollController,
+                      itemCount: history.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final item = history[index];
+                        final Color statusColor = switch (item.status) {
+                          SafetyStatus.safe => Colors.green.shade700,
+                          SafetyStatus.warning => Colors.amber.shade800,
+                          SafetyStatus.danger => Colors.red.shade700,
+                        };
+                        return ListTile(
+                          leading: CircleAvatar(
+                            backgroundColor: statusColor,
+                            child: Icon(
+                              item.status == SafetyStatus.safe
+                                  ? Icons.check
+                                  : item.status == SafetyStatus.warning
+                                      ? Icons.warning_amber
+                                      : Icons.close,
+                              color: Colors.white,
+                            ),
+                          ),
+                          title: Text(item.productName, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          subtitle: Text(
+                            item.detectedItems.isNotEmpty
+                                ? item.detectedItems.join(', ')
+                                : item.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: Stack(
         children: [
           MobileScanner(
+            controller: _scannerController,
             onDetect: (capture) {
               final barcodes = capture.barcodes;
               if (barcodes.isNotEmpty && barcodes.first.rawValue != null) {
@@ -207,23 +321,53 @@ class _ScannerScreenState extends State<ScannerScreen> {
               }
             },
           ),
-          SafeArea(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: Container(
-                margin: const EdgeInsets.all(16),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                decoration: BoxDecoration(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: const Text(
-                  'Barkodu okutun veya alttan etiket tarayın',
-                  style: TextStyle(color: Colors.white, fontSize: 14),
-                ),
+
+          Center(
+            child: Container(
+              width: 260,
+              height: 170,
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.greenAccent, width: 3),
+                borderRadius: BorderRadius.circular(18),
               ),
             ),
           ),
+
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  IconButton.filledTonal(
+                    tooltip: 'Tarama Geçmişi',
+                    icon: const Icon(Icons.history),
+                    onPressed: _openHistorySheet,
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: const Text(
+                      'Barkodu çerçeveye hizalayın',
+                      style: TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                  ),
+                  IconButton.filledTonal(
+                    tooltip: 'Flaş',
+                    icon: Icon(_isTorchOn ? Icons.flash_on : Icons.flash_off),
+                    onPressed: () {
+                      _scannerController.toggleTorch();
+                      setState(() => _isTorchOn = !_isTorchOn);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+
           SafeArea(
             child: Align(
               alignment: Alignment.bottomCenter,
