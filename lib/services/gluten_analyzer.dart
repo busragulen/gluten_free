@@ -102,13 +102,22 @@ class GlutenAnalyzer {
     'sans gluten',
     'senza glutine',
   ];
+  static String _normalize(String text) {
+    return text
+        .replaceAll('İ', 'i')
+        .replaceAll('I', 'i')
+        .replaceAll('ı', 'i')
+        .replaceAll('\u0307', '') 
+        .toLowerCase()
+        .trim();
+  }
 
   static AnalysisResult analyze({
     required String ingredientsText,
     String tracesText = '',
   }) {
-    final normalizedIngredients = ingredientsText.toLowerCase().trim();
-    final normalizedTraces = tracesText.toLowerCase().trim();
+    final normalizedIngredients = _normalize(ingredientsText);
+    final normalizedTraces = _normalize(tracesText);
 
     if (normalizedIngredients.isEmpty) {
       return const AnalysisResult(
@@ -125,7 +134,8 @@ class GlutenAnalyzer {
     for (final sentence in normalizedIngredients.split(RegExp(r'[.\n;]'))) {
       int earliestTraceIdx = -1;
       for (final pattern in _tracePatterns) {
-        final idx = sentence.indexOf(pattern);
+        final normalizedPattern = _normalize(pattern);
+        final idx = sentence.indexOf(normalizedPattern);
         if (idx != -1 && (earliestTraceIdx == -1 || idx < earliestTraceIdx)) {
           earliestTraceIdx = idx;
         }
@@ -144,10 +154,12 @@ class GlutenAnalyzer {
 
     final List<String> foundDangers = [];
     _dangerKeywords.forEach((key, turkishLabel) {
-      if (key == 'gluten' && _glutenFreeClaims.any((c) => mainIngredients.contains(c))) {
+      final normalizedKey = _normalize(key);
+      if (normalizedKey == 'gluten' &&
+          _glutenFreeClaims.any((c) => mainIngredients.contains(_normalize(c)))) {
         return;
       }
-      if (mainIngredients.contains(key) && !foundDangers.contains(turkishLabel)) {
+      if (mainIngredients.contains(normalizedKey) && !foundDangers.contains(turkishLabel)) {
         foundDangers.add(turkishLabel);
       }
     });
@@ -163,20 +175,20 @@ class GlutenAnalyzer {
 
     final List<String> foundWarnings = [];
 
-    for (final pattern in _tracePatterns) {
-      if (allTraces.contains(pattern)) {
+  for (final pattern in _tracePatterns) {
+      if (allTraces.contains(_normalize(pattern))) {
         foundWarnings.add('Çapraz bulaşma / iz miktarda uyarısı ("$pattern")');
         break;
       }
     }
 
-    _suspiciousKeywords.forEach((key, turkishLabel) {
-      if (mainIngredients.contains(key) && !foundWarnings.contains(turkishLabel)) {
+   _suspiciousKeywords.forEach((key, turkishLabel) {
+      if (mainIngredients.contains(_normalize(key)) && !foundWarnings.contains(turkishLabel)) {
         foundWarnings.add(turkishLabel);
       }
     });
 
-    if (foundWarnings.isNotEmpty) {
+  if (foundWarnings.isNotEmpty) {
       return AnalysisResult(
         status: SafetyStatus.warning,
         title: 'DİKKAT: RİSKLİ / ŞÜPHELİ',
@@ -185,7 +197,7 @@ class GlutenAnalyzer {
       );
     }
 
-    return const AnalysisResult(
+  return const AnalysisResult(
       status: SafetyStatus.safe,
       title: 'GLUTEN TESPİT EDİLMEDİ',
       summary: 'İncelenen içerikte gluten kaynağı bulunmadı. Son kontrolü ambalajdan yapınız.',

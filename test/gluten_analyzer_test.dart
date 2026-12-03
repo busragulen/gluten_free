@@ -64,5 +64,30 @@ void main() {
       expect(result.status, SafetyStatus.safe);
       expect(result.detectedItems, isEmpty);
     });
+    test('Büyük harfli Türkçe OCR metni (İRMİK) -> KIRMIZI (danger)', () {
+      final result = GlutenAnalyzer.analyze(
+        ingredientsText: 'SU, DURUM BUĞDAYI İRMİĞİ, TUZ, İRMİK.',
+      );
+
+      expect(result.status, SafetyStatus.danger);
+      expect(result.detectedItems, contains('İrmik (Buğday)'));
+    });
+
+    test('Büyük harfli Türkçe çapraz bulaşma (AYNI HATTA / İZ MİKTARDA) -> SARI (warning)', () {
+      final result = GlutenAnalyzer.analyze(
+        ingredientsText: 'MISIR UNU, TUZ. AYNI HATTA GLUTEN İÇEREN ÜRÜNLER İŞLENMEKTEDİR.',
+      );
+
+      expect(result.status, SafetyStatus.warning);
+    });
+
+    test('Büyük harfli Almanca/İngilizce OCR (WEIZENMEHL) -> KIRMIZI (danger)', () {
+      final result = GlutenAnalyzer.analyze(
+        ingredientsText: 'ZUCKER, WEIZENMEHL, PALMFETT.',
+      );
+
+      expect(result.status, SafetyStatus.danger);
+      expect(result.detectedItems, contains('Buğday Unu (Weizenmehl)'));
+    });
   });
 }
