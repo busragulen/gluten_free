@@ -20,6 +20,8 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
       s == SafetyStatus.safe || s == SafetyStatus.likelySafe;
 
   Future<void> _remove(FavoritesService favorites, FavoriteProduct f) async {
+    final index =
+        favorites.items.value.indexWhere((e) => e.barcode == f.barcode);
     await favorites.remove(f.barcode);
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -28,7 +30,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
         content: Text('${f.product.name} favorilerden çıkarıldı.'),
         action: SnackBarAction(
           label: 'Geri al',
-          onPressed: () => favorites.add(f.product),
+          onPressed: () => favorites.restore(f, index: index),
         ),
       ));
   }

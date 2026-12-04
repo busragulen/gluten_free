@@ -65,6 +65,8 @@ class ProfileService {
     profile.value = SensitivityProfile.strictCeliac;
   }
 
+  void dispose() => profile.dispose();
+
   Future<void> setChefCardLanguage(String code) async {
     _cardLanguage = code;
     try {

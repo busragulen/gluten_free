@@ -71,6 +71,8 @@ class GuideService {
     }
   }
 
+  void dispose() => done.dispose();
+
   Future<void> reset() async {
     done.value = const {};
     _startedAt = null;

@@ -93,6 +93,15 @@ class FavoritesService {
     await _save(list);
   }
 
+  // geri alma: eski kayıt tarihleriyle birlikte, mümkünse eski yerine döner.
+  // add() kullanılsaydı son kontrol tarihi yanıltıcı biçimde bugün olurdu
+  Future<void> restore(FavoriteProduct entry, {int? index}) async {
+    final list =
+        items.value.where((f) => f.barcode != entry.barcode).toList();
+    list.insert((index ?? 0).clamp(0, list.length), entry);
+    await _save(list.take(maxItems).toList());
+  }
+
   Future<void> remove(String barcode) =>
       _save(items.value.where((f) => f.barcode != barcode).toList());
 
@@ -118,6 +127,8 @@ class FavoritesService {
       for (final f in items.value) f.barcode == product.barcode ? updated : f,
     ]);
   }
+
+  void dispose() => items.dispose();
 
   Future<void> _save(List<FavoriteProduct> list) async {
     items.value = List.unmodifiable(list);

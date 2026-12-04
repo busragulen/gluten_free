@@ -93,6 +93,29 @@ void main() {
       expect(f.items.value, isEmpty);
     });
 
+    test('restore eski tarihleri ve sırayı korur', () async {
+      var now = DateTime(2026, 9, 1);
+      final f = FavoritesService(now: () => now);
+      await f.load();
+      await f.add(_product('1'));
+      await f.add(_product('2'));
+      await f.add(_product('3'));
+      final old = f.find('2')!;
+
+      now = DateTime(2026, 12, 4);
+      await f.remove('2');
+      await f.restore(old, index: 1);
+
+      final back = f.find('2')!;
+      expect(back.checkedAt, DateTime(2026, 9, 1));
+      expect(back.addedAt, DateTime(2026, 9, 1));
+      expect(f.items.value.map((e) => e.barcode), ['3', '2', '1']);
+
+      final reloaded = FavoritesService();
+      await reloaded.load();
+      expect(reloaded.find('2')!.checkedAt, DateTime(2026, 9, 1));
+    });
+
     test('bozuk kayıt atlanır', () async {
       SharedPreferences.setMockInitialValues({
         'favorites_v1': ['bozuk', '{"x":1}'],
@@ -125,7 +148,8 @@ void main() {
 
     testWidgets('yıldız favoriden çıkarır, geri al geri ekler',
         (tester) async {
-      final favorites = FavoritesService();
+      final favorites =
+          FavoritesService(now: () => DateTime(2026, 9, 1));
       await favorites.load();
       await favorites.add(_product('1', name: 'Güvenli Ürün'));
       await tester.pumpWidget(
@@ -137,7 +161,8 @@ void main() {
 
       await tester.tap(find.text('Geri al'));
       await tester.pumpAndSettle();
-      expect(favorites.contains('1'), isTrue);
+      expect(favorites.find('1')!.checkedAt, DateTime(2026, 9, 1));
+      expect(find.textContaining('Son kontrol: 01.09.2026'), findsOneWidget);
     });
   });
 
@@ -268,6 +293,36 @@ void main() {
       expect(find.text('1 / ${guide.total} adım tamamlandı'), findsOneWidget);
       expect(guide.done.value, contains('kitchen_sort'));
       expect(guide.startedAt, isNotNull);
+    });
+
+    testWidgets('adım işaretlemeden sıfırlama gün sayacını yeniler',
+        (tester) async {
+      var now = DateTime(2026, 12, 1, 9);
+      SharedPreferences.setMockInitialValues({
+        'guide_started_at_v1': DateTime(2026, 11, 25, 9).toIso8601String(),
+      });
+      final guide = GuideService(now: () => now);
+      await guide.load();
+      await tester.pumpWidget(_app(_services(guide: guide), const GuideScreen()));
+      await tester.pumpAndSettle();
+      expect(find.text('7. gün'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('İlerlemeyi sıfırla'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sıfırla'));
+      await tester.pumpAndSettle();
+      expect(find.text('1. gün'), findsOneWidget);
+      expect(find.text('7. gün'), findsNothing);
+    });
+
+    test('AppServices.dispose bildirimcileri kapatır', () {
+      final services = _services();
+      services.dispose();
+      expect(() => services.favorites.items.addListener(() {}),
+          throwsFlutterError);
+      expect(() => services.guide.done.addListener(() {}), throwsFlutterError);
+      expect(() => services.profile.profile.addListener(() {}),
+          throwsFlutterError);
     });
   });
 }

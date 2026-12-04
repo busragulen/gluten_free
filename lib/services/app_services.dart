@@ -42,6 +42,13 @@ class AppServices {
         favorites.load(),
         guide.load(),
       ]);
+
+  // ValueNotifier'ları kapatır; testlerde ve uygulama kapanırken kullanılır
+  void dispose() {
+    profile.dispose();
+    favorites.dispose();
+    guide.dispose();
+  }
 }
 
 class ServicesScope extends InheritedWidget {

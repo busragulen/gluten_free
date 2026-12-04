@@ -68,6 +68,8 @@ class _GuideScreenState extends State<GuideScreen> {
     if (ok == true) {
       await guide.reset();
       await guide.start();
+      // gün sayacı done setine bağlı değil, elle yenilenir
+      if (mounted) setState(() {});
     }
   }
 
