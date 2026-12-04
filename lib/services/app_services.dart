@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'history_service.dart';
 import 'product_repository.dart';
+import 'profile_service.dart';
 import 'submission_service.dart';
 
 // uygulamanın kullandığı servisler; testlerde sahte sürümleri verilebilir
@@ -10,12 +11,14 @@ class AppServices {
   final HistoryService history;
   final SubmissionService submissions;
   final AdminService admin;
+  final ProfileService profile;
 
   const AppServices({
     required this.products,
     required this.history,
     required this.submissions,
     required this.admin,
+    required this.profile,
   });
 
   factory AppServices.live() => AppServices(
@@ -23,6 +26,7 @@ class AppServices {
         history: HistoryService(),
         submissions: SubmissionService(),
         admin: AdminService(),
+        profile: ProfileService(),
       );
 }
 

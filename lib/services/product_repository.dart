@@ -71,7 +71,10 @@ class ProductInfo {
   static List<String> _strings(dynamic value) =>
       value is List ? value.map((e) => e.toString()).toList() : const [];
 
-  AnalysisResult analyze() => GlutenAnalyzer.analyze(
+  AnalysisResult analyze({
+    SensitivityProfile profile = SensitivityProfile.strictCeliac,
+  }) =>
+      GlutenAnalyzer.analyze(
         ingredientsText: ingredientsText,
         tracesText: tracesText,
         source: source == ProductSource.verified
@@ -81,6 +84,7 @@ class ProductInfo {
         traceTags: traceTags,
         labelTags: labelTags,
         glutenFreeClaim: glutenFreeClaim,
+        profile: profile,
       );
 }
 

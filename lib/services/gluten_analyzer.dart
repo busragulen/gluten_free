@@ -11,6 +11,10 @@ enum SafetyStatus {
   danger,
 }
 
+// sıkı çölyak varsayılandır; esnek profil yalnızca eser miktar / çapraz
+// bulaşma uyarılarını sarı yerine not olarak gösterir, glüten tespitini değiştirmez
+enum SensitivityProfile { strictCeliac, flexible }
+
 enum AnalysisSource {
   ocr,
   openFoodFacts,
@@ -501,6 +505,7 @@ class GlutenAnalyzer {
     List<String> traceTags = const [],
     List<String> labelTags = const [],
     bool glutenFreeClaim = false,
+    SensitivityProfile profile = SensitivityProfile.strictCeliac,
   }) {
     final text = normalize(ingredientsText);
     final notes = <String>[];
@@ -580,25 +585,35 @@ class GlutenAnalyzer {
     }
 
     final warnings = <String>[];
+    final traceWarnings = <String>[];
     final traceWords = <String>{};
     for (final seg in traceSegments) {
       final grains = _findGrains(seg, applyExemptions: false);
       traceWords.addAll(grains.map((g) => g.token));
       if (grains.isNotEmpty) {
         final labels = grains.map((g) => g.label).toSet().join(', ');
-        warnings.add('Çapraz bulaşma / iz miktarda uyarısı: $labels');
+        traceWarnings.add('Çapraz bulaşma / iz miktarda uyarısı: $labels');
       } else {
         final mentionsOther = _tokens(seg)
             .any((t) => _startsWithAny(t.text, _otherAllergens));
         if (!mentionsOther) {
-          warnings.add('Çapraz bulaşma uyarısı (alerjen belirtilmemiş)');
+          traceWarnings.add('Çapraz bulaşma uyarısı (alerjen belirtilmemiş)');
         }
       }
     }
     for (final tag in traceTags) {
       if (_offGlutenTags.contains(tag.trim().toLowerCase())) {
-        warnings.add('Veritabanı kaydı: eser miktarda glüten içerebilir');
+        traceWarnings.add('Veritabanı kaydı: eser miktarda glüten içerebilir');
       }
+    }
+    final relaxedTraces =
+        profile == SensitivityProfile.flexible && traceWarnings.isNotEmpty;
+    if (relaxedTraces) {
+      for (final w in traceWarnings.toSet()) {
+        notes.add('$w (esnek profil: sarı uyarı olarak gösterilmedi)');
+      }
+    } else {
+      warnings.addAll(traceWarnings);
     }
     final mainNorm = ' ${_tokens(split.main).map((t) => t.text).join(' ')} ';
     for (final s in _suspicious) {
@@ -632,7 +647,8 @@ class GlutenAnalyzer {
 
     if (hasClaim &&
         source != AnalysisSource.openFoodFacts &&
-        !oatsAcceptedUnderClaim) {
+        !oatsAcceptedUnderClaim &&
+        !relaxedTraces) {
       return AnalysisResult(
         status: SafetyStatus.safe,
         title: 'GLUTENSİZ (BEYANLI)',
@@ -646,7 +662,11 @@ class GlutenAnalyzer {
     return AnalysisResult(
       status: SafetyStatus.likelySafe,
       title: 'İÇERİKTE GLÜTEN YOK (BEYAN YOK)',
-      summary: hasClaim
+      summary: relaxedTraces
+          ? 'Bileşenlerde glüten kaynağı bulunmadı. Eser miktar / çapraz '
+              'bulaşma uyarısı var; esnek profil seçili olduğu için sarı '
+              'gösterilmedi.'
+          : hasClaim
           ? 'Bileşenlerde glüten kaynağı bulunmadı ve glutensiz beyanı '
               'görünüyor; ancak veri doğrulanmamış olduğu için ambalajdan '
               'kontrol edin.'
@@ -654,6 +674,7 @@ class GlutenAnalyzer {
               'beyanı vermiyor ve çapraz bulaşma bilgisi yok.',
       detectedItems: const [],
       notes: notes,
+      traceWords: traceWords,
     );
   }
 }

@@ -5,8 +5,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config.dart';
 import 'screens/admin_screen.dart';
+import 'screens/chef_card_screen.dart';
 import 'screens/label_result_screen.dart';
 import 'screens/label_scan_screen.dart';
+import 'screens/profile_screen.dart';
 import 'screens/report_screen.dart';
 import 'services/app_services.dart';
 import 'services/gluten_analyzer.dart';
@@ -27,7 +29,9 @@ Future<void> main() async {
       debugPrint('Supabase başlatılamadı: $e');
     }
   }
-  runApp(GlutenFreeApp(services: AppServices.live()));
+  final services = AppServices.live();
+  await services.profile.load();
+  runApp(GlutenFreeApp(services: services));
 }
 
 class GlutenFreeApp extends StatelessWidget {
@@ -178,7 +182,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
       case LookupNotFound():
         await _showNotFoundSheet(barcode);
       case LookupFound(:final product, :final offlineCachedAt):
-        final result = product.analyze();
+        final result =
+            product.analyze(profile: _services.profile.current);
         await _saveToHistory(product.name, result);
         await _showProductSheet(product, result,
             offlineCachedAt: offlineCachedAt);
@@ -351,6 +356,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
           ingredientsText: scan.text,
           source: AnalysisSource.ocr,
           ocrConfidence: scan.confidence,
+          profile: _services.profile.current,
         );
         final name = productName ?? 'Etiket Taraması (OCR)';
         await _saveToHistory(name, result);
@@ -406,6 +412,18 @@ class _ScannerScreenState extends State<ScannerScreen> {
     if (sent == true) {
       _showMessage('Teşekkürler! Bildiriminiz incelemeye alındı.');
     }
+  }
+
+  void _openChefCard() {
+    _pushPausingScanner<void>(
+      MaterialPageRoute(builder: (_) => const ChefCardScreen()),
+    );
+  }
+
+  void _openProfile() {
+    _pushPausingScanner<void>(
+      MaterialPageRoute(builder: (_) => const ProfileScreen()),
+    );
   }
 
   void _openAdmin() {
@@ -575,14 +593,57 @@ class _ScannerScreenState extends State<ScannerScreen> {
               alignment: Alignment.bottomCenter,
               child: Padding(
                 padding: const EdgeInsets.all(20.0),
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                  ),
-                  icon: const Icon(Icons.document_scanner),
-                  label: const Text('İçindekiler Tara (OCR)'),
-                  onPressed: () => _scanLabel(),
+                child: ValueListenableBuilder<SensitivityProfile>(
+                  valueListenable: _services.profile.profile,
+                  builder: (context, profile, _) {
+                    final flexible = profile == SensitivityProfile.flexible;
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // esnek profil açıkken kullanıcı her an görebilsin
+                        if (flexible)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: ActionChip(
+                              avatar: const Icon(Icons.tune, size: 18),
+                              label: const Text(
+                                  'Esnek profil: eser miktar uyarıları kapalı'),
+                              onPressed: _openProfile,
+                            ),
+                          ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            IconButton.filledTonal(
+                              tooltip: 'Şef Kartı',
+                              icon: const Icon(Icons.restaurant_menu),
+                              onPressed: _openChefCard,
+                            ),
+                            const SizedBox(width: 12),
+                            Flexible(
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 20, vertical: 14),
+                                ),
+                                icon: const Icon(Icons.document_scanner),
+                                label: const Text('İçindekiler Tara (OCR)'),
+                                onPressed: () => _scanLabel(),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            IconButton.filledTonal(
+                              tooltip: flexible
+                                  ? 'Hassasiyet Profili: Esnek'
+                                  : 'Hassasiyet Profili: Sıkı Çölyak',
+                              icon: Icon(flexible ? Icons.tune : Icons.shield),
+                              onPressed: _openProfile,
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
