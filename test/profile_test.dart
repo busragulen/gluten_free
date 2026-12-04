@@ -3,7 +3,9 @@ import 'package:gluten_free/data/chef_card_texts.dart';
 import 'package:gluten_free/screens/chef_card_screen.dart';
 import 'package:gluten_free/screens/profile_screen.dart';
 import 'package:gluten_free/services/app_services.dart';
+import 'package:gluten_free/services/favorites_service.dart';
 import 'package:gluten_free/services/gluten_analyzer.dart';
+import 'package:gluten_free/services/guide_service.dart';
 import 'package:gluten_free/services/history_service.dart';
 import 'package:gluten_free/services/product_repository.dart';
 import 'package:gluten_free/services/profile_service.dart';
@@ -30,6 +32,8 @@ AppServices _services(ProfileService profile) => AppServices(
       submissions: SubmissionService(enabled: false),
       admin: AdminService(),
       profile: profile,
+      favorites: FavoritesService(),
+      guide: GuideService(),
     );
 
 Widget _app(ProfileService profile, Widget home) => ServicesScope(

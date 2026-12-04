@@ -6,6 +6,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'screens/admin_screen.dart';
 import 'screens/chef_card_screen.dart';
+import 'screens/favorites_screen.dart';
+import 'screens/flour_converter_screen.dart';
+import 'screens/guide_screen.dart';
 import 'screens/label_result_screen.dart';
 import 'screens/label_scan_screen.dart';
 import 'screens/profile_screen.dart';
@@ -30,7 +33,7 @@ Future<void> main() async {
     }
   }
   final services = AppServices.live();
-  await services.profile.load();
+  await services.load();
   runApp(GlutenFreeApp(services: services));
 }
 
@@ -55,6 +58,8 @@ class GlutenFreeApp extends StatelessWidget {
 const Duration kSameBarcodeCooldown = Duration(seconds: 4);
 
 enum _SheetAction { ocr, report }
+
+enum _MenuItem { history, favorites, guide, flour, chefCard, profile }
 
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
@@ -121,6 +126,13 @@ class _ScannerScreenState extends State<ScannerScreen> {
       ),
     );
     await prefs.setBool(key, true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      duration: const Duration(seconds: 8),
+      content: const Text('Yeni mi tanı aldınız? İlk 30 gün rehberi size '
+          'adım adım yol gösterir.'),
+      action: SnackBarAction(label: 'Rehberi aç', onPressed: _openGuide),
+    ));
   }
 
   // barkod kamerası açıkken ikinci kamera oturumu açılmasın
@@ -175,6 +187,15 @@ class _ScannerScreenState extends State<ScannerScreen> {
     final lookup = await _services.products.lookup(barcode);
     switch (lookup) {
       case LookupFailed(:final timedOut):
+        // favoride kayıtlıysa internetsiz de gösterilir
+        final favorite = _services.favorites.find(barcode);
+        if (favorite != null) {
+          final result =
+              favorite.product.analyze(profile: _services.profile.current);
+          await _showProductSheet(favorite.product, result,
+              offlineCachedAt: favorite.checkedAt);
+          return;
+        }
         _finishProcessing();
         _showMessage(timedOut
             ? 'İnternet bağlantısı yavaş. İçindekiler (OCR) ile tarayabilirsiniz.'
@@ -184,6 +205,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
       case LookupFound(:final product, :final offlineCachedAt):
         final result =
             product.analyze(profile: _services.profile.current);
+        if (offlineCachedAt == null) {
+          await _services.favorites.refresh(product);
+        }
         await _saveToHistory(product.name, result);
         await _showProductSheet(product, result,
             offlineCachedAt: offlineCachedAt);
@@ -296,30 +320,48 @@ class _ScannerScreenState extends State<ScannerScreen> {
       builder: (context) => SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24.0),
-          child: ResultCard(
-            result: result,
-            productName: title,
-            sourceLine: sourceText,
-            actions: [
-              ResultAction(
-                label: 'Yeni Ürün Tara',
-                icon: Icons.qr_code_scanner,
-                primary: true,
-                onPressed: () => Navigator.pop(context),
-              ),
-              ResultAction(
-                label: 'Ambalajdan Doğrula (OCR)',
-                icon: Icons.document_scanner,
-                onPressed: () => Navigator.pop(context, _SheetAction.ocr),
-              ),
-              if (AppConfig.hasSupabase)
+          child: ValueListenableBuilder(
+            valueListenable: _services.favorites.items,
+            builder: (context, _, _) => ResultCard(
+              result: result,
+              productName: title,
+              sourceLine: sourceText,
+              actions: [
                 ResultAction(
-                  label: 'Hata Bildir / İçerik Değişmiş',
-                  icon: Icons.report_problem_outlined,
-                  onPressed: () =>
-                      Navigator.pop(context, _SheetAction.report),
+                  label: 'Yeni Ürün Tara',
+                  icon: Icons.qr_code_scanner,
+                  primary: true,
+                  onPressed: () => Navigator.pop(context),
                 ),
-            ],
+                // yalnızca güvenli görünen ürünler favoriye eklenir
+                if (_services.favorites.contains(product.barcode))
+                  ResultAction(
+                    label: 'Favorilerden Çıkar',
+                    icon: Icons.star,
+                    onPressed: () =>
+                        _services.favorites.remove(product.barcode),
+                  )
+                else if (result.status == SafetyStatus.safe ||
+                    result.status == SafetyStatus.likelySafe)
+                  ResultAction(
+                    label: 'Favorilere Ekle',
+                    icon: Icons.star_border,
+                    onPressed: () => _services.favorites.add(product),
+                  ),
+                ResultAction(
+                  label: 'Ambalajdan Doğrula (OCR)',
+                  icon: Icons.document_scanner,
+                  onPressed: () => Navigator.pop(context, _SheetAction.ocr),
+                ),
+                if (AppConfig.hasSupabase)
+                  ResultAction(
+                    label: 'Hata Bildir / İçerik Değişmiş',
+                    icon: Icons.report_problem_outlined,
+                    onPressed: () =>
+                        Navigator.pop(context, _SheetAction.report),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -418,6 +460,81 @@ class _ScannerScreenState extends State<ScannerScreen> {
     _pushPausingScanner<void>(
       MaterialPageRoute(builder: (_) => const ChefCardScreen()),
     );
+  }
+
+  Future<void> _openFavorites() async {
+    final barcode = await _pushPausingScanner<String>(
+      MaterialPageRoute(builder: (_) => const FavoritesScreen()),
+    );
+    if (barcode != null && mounted) await _checkBarcode(barcode);
+  }
+
+  void _openGuide() {
+    _pushPausingScanner<void>(
+      MaterialPageRoute(builder: (_) => const GuideScreen()),
+    );
+  }
+
+  void _openFlourConverter() {
+    _pushPausingScanner<void>(
+      MaterialPageRoute(builder: (_) => const FlourConverterScreen()),
+    );
+  }
+
+  Future<void> _openMenu() async {
+    final guide = _services.guide;
+    final flexible =
+        _services.profile.current == SensitivityProfile.flexible;
+    final item = await showModalBottomSheet<_MenuItem>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) {
+        Widget tile(_MenuItem item, IconData icon, String title,
+                [String? subtitle]) =>
+            ListTile(
+              leading: Icon(icon),
+              title: Text(title),
+              subtitle: subtitle == null ? null : Text(subtitle),
+              onTap: () => Navigator.pop(context, item),
+            );
+        return SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                tile(_MenuItem.history, Icons.history, 'Tarama Geçmişi'),
+                tile(_MenuItem.favorites, Icons.star,
+                    'Favoriler & Güvenli Ürünler',
+                    '${_services.favorites.items.value.length} ürün'),
+                tile(_MenuItem.guide, Icons.flag, 'İlk 30 Gün Rehberi',
+                    '${guide.done.value.length} / ${guide.total} adım'),
+                tile(_MenuItem.flour, Icons.bakery_dining,
+                    'Glutensiz Un Dönüştürücü'),
+                tile(_MenuItem.chefCard, Icons.restaurant_menu, 'Şef Kartı'),
+                tile(_MenuItem.profile, flexible ? Icons.tune : Icons.shield,
+                    'Hassasiyet Profili', flexible ? 'Esnek' : 'Sıkı Çölyak'),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    switch (item) {
+      case _MenuItem.history:
+        _openHistorySheet();
+      case _MenuItem.favorites:
+        await _openFavorites();
+      case _MenuItem.guide:
+        _openGuide();
+      case _MenuItem.flour:
+        _openFlourConverter();
+      case _MenuItem.chefCard:
+        _openChefCard();
+      case _MenuItem.profile:
+        _openProfile();
+      case null:
+        break;
+    }
   }
 
   void _openProfile() {
@@ -546,9 +663,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   IconButton.filledTonal(
-                    tooltip: 'Tarama Geçmişi',
-                    icon: const Icon(Icons.history),
-                    onPressed: _openHistorySheet,
+                    tooltip: 'Menü',
+                    icon: const Icon(Icons.menu),
+                    onPressed: _openMenu,
                   ),
                   // uzun basınca yönetim ekranı
                   GestureDetector(
@@ -615,9 +732,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             IconButton.filledTonal(
-                              tooltip: 'Şef Kartı',
-                              icon: const Icon(Icons.restaurant_menu),
-                              onPressed: _openChefCard,
+                              tooltip: 'Favoriler',
+                              icon: const Icon(Icons.star),
+                              onPressed: _openFavorites,
                             ),
                             const SizedBox(width: 12),
                             Flexible(
@@ -633,11 +750,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
                             ),
                             const SizedBox(width: 12),
                             IconButton.filledTonal(
-                              tooltip: flexible
-                                  ? 'Hassasiyet Profili: Esnek'
-                                  : 'Hassasiyet Profili: Sıkı Çölyak',
-                              icon: Icon(flexible ? Icons.tune : Icons.shield),
-                              onPressed: _openProfile,
+                              tooltip: 'Şef Kartı',
+                              icon: const Icon(Icons.restaurant_menu),
+                              onPressed: _openChefCard,
                             ),
                           ],
                         ),

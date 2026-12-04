@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'favorites_service.dart';
+import 'guide_service.dart';
 import 'history_service.dart';
 import 'product_repository.dart';
 import 'profile_service.dart';
@@ -12,6 +14,8 @@ class AppServices {
   final SubmissionService submissions;
   final AdminService admin;
   final ProfileService profile;
+  final FavoritesService favorites;
+  final GuideService guide;
 
   const AppServices({
     required this.products,
@@ -19,6 +23,8 @@ class AppServices {
     required this.submissions,
     required this.admin,
     required this.profile,
+    required this.favorites,
+    required this.guide,
   });
 
   factory AppServices.live() => AppServices(
@@ -27,7 +33,15 @@ class AppServices {
         submissions: SubmissionService(),
         admin: AdminService(),
         profile: ProfileService(),
+        favorites: FavoritesService(),
+        guide: GuideService(),
       );
+
+  Future<void> load() => Future.wait([
+        profile.load(),
+        favorites.load(),
+        guide.load(),
+      ]);
 }
 
 class ServicesScope extends InheritedWidget {
