@@ -50,6 +50,14 @@ String placeSafetyLabel(PlaceSafety s) => switch (s) {
       PlaceSafety.unknown => 'Bilgi yetersiz',
     };
 
+IconData placeCategoryIcon(PlaceCategory c) => switch (c) {
+      PlaceCategory.restaurant => Icons.restaurant,
+      PlaceCategory.cafe => Icons.local_cafe,
+      PlaceCategory.bakery => Icons.bakery_dining,
+      PlaceCategory.market => Icons.local_grocery_store,
+      PlaceCategory.other => Icons.storefront,
+    };
+
 class PlacesScreen extends StatefulWidget {
   final Locate locate;
   // testlerde harita karoları indirilmez
@@ -342,7 +350,7 @@ class _PlacesScreenState extends State<PlacesScreen> {
                           return ListTile(
                             leading: CircleAvatar(
                               backgroundColor: placeColor(p.safety),
-                              child: const Icon(Icons.restaurant,
+                              child: Icon(placeCategoryIcon(p.category),
                                   color: Colors.white),
                             ),
                             title: Text(p.name),

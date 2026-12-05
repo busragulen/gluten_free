@@ -358,6 +358,14 @@ Unu eleyip ekleyin, bulguru yıkayın.''', type: RecipeType.bread);
           PlaceSafety.unknown);
     });
 
+    test('her kategorinin kendi ikonu var', () {
+      expect(placeCategoryIcon(PlaceCategory.restaurant), Icons.restaurant);
+      expect(placeCategoryIcon(PlaceCategory.cafe), Icons.local_cafe);
+      expect(placeCategoryIcon(PlaceCategory.bakery), Icons.bakery_dining);
+      final icons = PlaceCategory.values.map(placeCategoryIcon).toSet();
+      expect(icons.length, PlaceCategory.values.length);
+    });
+
     test('değerlendirmelerden yeniden hesaplanır', () {
       final p = good.withReviews([
         PlaceReview(
