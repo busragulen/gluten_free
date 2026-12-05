@@ -196,13 +196,42 @@ void main() {
 
     test('hazır karışım: ksantan içeriyorsa tekrar eklenmez', () {
       final withX =
-          FlourConverter.convert(200, RecipeType.cake, readyMix: true);
+          FlourConverter.convert(200, RecipeType.cake,
+              source: FlourSource.readyMix);
       expect(withX.flours.single.grams, 200);
       expect(withX.additives, isEmpty);
 
       final withoutX = FlourConverter.convert(200, RecipeType.cake,
-          readyMix: true, readyMixHasXanthan: false);
+          source: FlourSource.readyMix, readyMixHasXanthan: false);
       expect(withoutX.additives.single.grams, closeTo(2, 0.001));
+    });
+
+    test('gösterilen gramlar toplamı tutar', () {
+      final c = FlourConverter.convert(250, RecipeType.bread);
+      for (final f in c.flours) {
+        expect(f.grams, f.grams.roundToDouble(), reason: f.name);
+      }
+      final shown = c.flours
+          .map((f) => int.parse(FlourConverter.formatGrams(f.grams)
+              .replaceAll(' g', '')))
+          .fold<int>(0, (a, b) => a + b);
+      expect(shown, 250);
+    });
+
+    test('tek un: tamamı seçilen undan, katkılar korunur', () {
+      final c = FlourConverter.convert(300, RecipeType.bread,
+          source: FlourSource.single, single: SingleFlour.buckwheat);
+      expect(c.flours.single.name, 'Karabuğday unu');
+      expect(c.flours.single.grams, 300);
+      expect(c.additives.map((a) => a.name),
+          containsAll(['Ksantan sakızı', 'Psyllium kabuğu tozu']));
+      expect(c.tips.any((t) => t.contains('en iyi seçim değil')), isFalse);
+    });
+
+    test('tek un: uygun olmayan tarifte uyarı verilir', () {
+      final c = FlourConverter.convert(200, RecipeType.cake,
+          source: FlourSource.single, single: SingleFlour.chickpea);
+      expect(c.tips.any((t) => t.contains('en iyi seçim değil')), isTrue);
     });
 
     test('birim çevirisi ve geçersiz miktar', () {
@@ -231,6 +260,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('220 g buğday unu yerine'), findsOneWidget);
 
+      await tester.tap(find.text('Tek çeşit un'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Karabuğday unu'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('220 g'), 200,
+          scrollable: find.byType(Scrollable).first);
+      expect(find.text('220 g'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+          find.byKey(const Key('flour_amount')), -200,
+          scrollable: find.byType(Scrollable).first);
       await tester.enterText(find.byKey(const Key('flour_amount')), '');
       await tester.pump();
       expect(find.text('Bir miktar girin'), findsOneWidget);

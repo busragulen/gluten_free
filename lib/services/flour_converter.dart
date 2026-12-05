@@ -2,6 +2,11 @@ enum RecipeType { cookie, cake, bread, pastry, sauce, coating }
 
 enum FlourUnit { gram, cup, tablespoon }
 
+// karışım hazırlamak, tek un kullanmak ya da hazır karışım almak
+enum FlourSource { blend, single, readyMix }
+
+enum SingleFlour { rice, buckwheat, corn, chickpea }
+
 class FlourLine {
   final String name;
   final double grams;
@@ -44,6 +49,45 @@ class FlourConverter {
     FlourUnit.gram: 'gram',
     FlourUnit.cup: 'su bardağı',
     FlourUnit.tablespoon: 'yemek kaşığı',
+  };
+
+  static const sourceLabels = {
+    FlourSource.blend: 'Karışım hazırlıyorum',
+    FlourSource.single: 'Tek çeşit un',
+    FlourSource.readyMix: 'Hazır karışım',
+  };
+
+  static const singleLabels = {
+    SingleFlour.rice: 'Pirinç unu',
+    SingleFlour.buckwheat: 'Karabuğday unu',
+    SingleFlour.corn: 'Mısır unu',
+    SingleFlour.chickpea: 'Nohut unu',
+  };
+
+  // tek unla yapılınca zayıf kalan tarifler ve nedeni
+  static const _singleWeak = <SingleFlour, Map<RecipeType, String>>{
+    SingleFlour.buckwheat: {
+      RecipeType.cake: 'tadı baskındır ve kek ağır, koyu renkli olur',
+    },
+    SingleFlour.corn: {
+      RecipeType.pastry: 'hamur esnemez, açarken dağılır',
+      RecipeType.cake: 'doku iri taneli ve ufalanır olur',
+    },
+    SingleFlour.chickpea: {
+      RecipeType.cake: 'belirgin baklagil tadı tatlılarda öne çıkar',
+      RecipeType.cookie: 'belirgin baklagil tadı tatlılarda öne çıkar',
+    },
+  };
+
+  static const _singleTips = {
+    SingleFlour.rice: 'Tek başına pirinç unu kumlu bir doku verebilir. İnce '
+        'öğütülmüş olanı seçin ve hamuru 20-30 dakika dinlendirin.',
+    SingleFlour.buckwheat: 'Karabuğday unu suyu çok çeker; hamur katı '
+        'kalırsa birkaç kaşık su ekleyin. Adına rağmen buğday değildir.',
+    SingleFlour.corn: 'Mısır ununun ince öğütülmüşünü kullanın; irmik '
+        'kıvamındaki mısır unu hamuru tutmaz.',
+    SingleFlour.chickpea: 'Nohut unu tuzlu tariflerde iyi sonuç verir. Çiğ '
+        'tadı acımsı olabilir, iyice pişirin.',
   };
 
   static double toGrams(double amount, FlourUnit unit) => switch (unit) {
@@ -92,7 +136,8 @@ class FlourConverter {
   static FlourConversion convert(
     double wheatGrams,
     RecipeType type, {
-    bool readyMix = false,
+    FlourSource source = FlourSource.blend,
+    SingleFlour single = SingleFlour.rice,
     bool readyMixHasXanthan = true,
   }) {
     if (wheatGrams <= 0 || wheatGrams.isNaN || wheatGrams.isInfinite) {
@@ -119,12 +164,24 @@ class FlourConverter {
       );
     }
 
-    final flours = readyMix
-        ? [FlourLine('Hazır glutensiz un karışımı', wheatGrams)]
-        : [
-            for (final e in _blends[type]!.entries)
-              FlourLine(e.key, wheatGrams * e.value / 100),
-          ];
+    final readyMix = source == FlourSource.readyMix;
+    final flours = switch (source) {
+      FlourSource.readyMix => [
+          FlourLine('Hazır glutensiz un karışımı', wheatGrams)
+        ],
+      FlourSource.single => [FlourLine(singleLabels[single]!, wheatGrams)],
+      FlourSource.blend => _split(wheatGrams, _blends[type]!),
+    };
+
+    if (source == FlourSource.single) {
+      final weak = _singleWeak[single]?[type];
+      if (weak != null) {
+        tips.add('${singleLabels[single]} tek başına '
+            '${recipeLabels[type]!.toLowerCase()} için en iyi seçim değil: '
+            '$weak. Mümkünse yarısını pirinç unuyla değiştirin.');
+      }
+      tips.add(_singleTips[single]!);
+    }
 
     final additives = <FlourLine>[];
     final xanthan = _xanthanPer100[type];
@@ -170,6 +227,29 @@ class FlourConverter {
       additives: additives,
       tips: tips,
     );
+  }
+
+  // gösterilen tam gramların toplamı buğday ununa eşit olsun diye
+  // kalan küsuratlar en büyükten başlayarak dağıtılır
+  static List<FlourLine> _split(double total, Map<String, int> percents) {
+    final exact = [for (final p in percents.values) total * p / 100];
+    if (total < 20) {
+      return [
+        for (final (i, name) in percents.keys.indexed) FlourLine(name, exact[i])
+      ];
+    }
+    final whole = [for (final e in exact) e.floorToDouble()];
+    var left = total.round() - whole.fold<double>(0, (a, b) => a + b);
+    final order = List.generate(exact.length, (i) => i)
+      ..sort((a, b) => (exact[b] - whole[b]).compareTo(exact[a] - whole[a]));
+    for (final i in order) {
+      if (left <= 0) break;
+      whole[i] += 1;
+      left -= 1;
+    }
+    return [
+      for (final (i, name) in percents.keys.indexed) FlourLine(name, whole[i])
+    ];
   }
 
   static String formatGrams(double g) {

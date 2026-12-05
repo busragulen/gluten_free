@@ -14,7 +14,8 @@ class _FlourConverterScreenState extends State<FlourConverterScreen> {
   final _amount = TextEditingController(text: '250');
   FlourUnit _unit = FlourUnit.gram;
   RecipeType _type = RecipeType.cake;
-  bool _readyMix = false;
+  FlourSource _source = FlourSource.blend;
+  SingleFlour _single = SingleFlour.rice;
   bool _mixHasXanthan = true;
 
   @override
@@ -34,7 +35,8 @@ class _FlourConverterScreenState extends State<FlourConverterScreen> {
         : FlourConverter.convert(
             FlourConverter.toGrams(amount, _unit),
             _type,
-            readyMix: _readyMix,
+            source: _source,
+            single: _single,
             readyMixHasXanthan: _mixHasXanthan,
           );
     final usesMix = _type != RecipeType.sauce;
@@ -99,14 +101,38 @@ class _FlourConverterScreenState extends State<FlourConverterScreen> {
             ],
           ),
           if (usesMix) ...[
+            const SizedBox(height: 16),
+            const Text('Hangi unu kullanacaksınız?',
+                style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Hazır glutensiz un karışımı kullanıyorum'),
-              value: _readyMix,
-              onChanged: (v) => setState(() => _readyMix = v),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final s in FlourSource.values)
+                  ChoiceChip(
+                    label: Text(FlourConverter.sourceLabels[s]!),
+                    selected: _source == s,
+                    onSelected: (_) => setState(() => _source = s),
+                  ),
+              ],
             ),
-            if (_readyMix)
+            if (_source == FlourSource.single) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final f in SingleFlour.values)
+                    ChoiceChip(
+                      label: Text(FlourConverter.singleLabels[f]!),
+                      selected: _single == f,
+                      onSelected: (_) => setState(() => _single = f),
+                    ),
+                ],
+              ),
+            ],
+            if (_source == FlourSource.readyMix)
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 controlAffinity: ListTileControlAffinity.leading,
