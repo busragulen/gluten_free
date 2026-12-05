@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Yakınınızdaki glutensiz mekânları haritada göstermek için konumunuz kullanılır.</string>
     <key>NSCameraUsageDescription</key>
     <string>Ürünlerin barkodunu ve içindekiler listesini taramak için kamera izni gereklidir.</string>
     <key>NSPhotoLibraryUsageDescription</key>

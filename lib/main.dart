@@ -7,6 +7,9 @@ import 'config.dart';
 import 'screens/admin_screen.dart';
 import 'screens/chef_card_screen.dart';
 import 'screens/favorites_screen.dart';
+import 'screens/journal_screen.dart';
+import 'screens/places_screen.dart';
+import 'screens/recipe_converter_screen.dart';
 import 'screens/flour_converter_screen.dart';
 import 'screens/guide_screen.dart';
 import 'screens/label_result_screen.dart';
@@ -15,6 +18,7 @@ import 'screens/profile_screen.dart';
 import 'screens/report_screen.dart';
 import 'services/app_services.dart';
 import 'services/gluten_analyzer.dart';
+import 'services/favorites_service.dart';
 import 'services/history_service.dart';
 import 'services/product_repository.dart';
 import 'services/submission_service.dart';
@@ -59,7 +63,17 @@ const Duration kSameBarcodeCooldown = Duration(seconds: 4);
 
 enum _SheetAction { ocr, report }
 
-enum _MenuItem { history, favorites, guide, flour, chefCard, profile }
+enum _MenuItem {
+  history,
+  favorites,
+  journal,
+  places,
+  guide,
+  flour,
+  recipe,
+  chefCard,
+  profile,
+}
 
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
@@ -206,12 +220,56 @@ class _ScannerScreenState extends State<ScannerScreen> {
         final result =
             product.analyze(profile: _services.profile.current);
         if (offlineCachedAt == null) {
-          await _services.favorites.refresh(product);
+          final change = await _services.favorites.refresh(product,
+              profile: _services.profile.current);
+          if (change != null) await _showFavoriteChange(change);
         }
         await _saveToHistory(product.name, result);
         await _showProductSheet(product, result,
             offlineCachedAt: offlineCachedAt);
     }
+  }
+
+  // favori ürünün içeriği değiştiyse ürün sonucundan önce uyarı
+  Future<void> _showFavoriteChange(FavoriteChange change) async {
+    if (!mounted) return;
+    final remove = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: Icon(
+          change.worsened ? Icons.warning_amber : Icons.info_outline,
+          color: change.worsened ? Colors.red.shade700 : null,
+        ),
+        title: const Text('Favori ürününüzün içeriği değişmiş'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(change.after.name,
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text(change.summary),
+            const SizedBox(height: 12),
+            Text(change.worsened
+                ? 'Bu ürün artık sizin için güvenli olmayabilir. Ambalajdaki '
+                    'içindekiler listesini mutlaka okuyun.'
+                : 'Üretici tarifi güncellemiş. Ambalajı yine de kontrol edin.'),
+          ],
+        ),
+        actions: [
+          if (change.worsened)
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Favorilerden Çıkar'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Tamam'),
+          ),
+        ],
+      ),
+    );
+    if (remove == true) await _services.favorites.remove(change.after.barcode);
   }
 
   Future<void> _showNotFoundSheet(String barcode) async {
@@ -488,6 +546,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
     final item = await showModalBottomSheet<_MenuItem>(
       context: context,
       showDragHandle: true,
+      // menü uzadı; içerik kadar açılsın, gerekirse kaydırılsın
+      isScrollControlled: true,
       builder: (context) {
         Widget tile(_MenuItem item, IconData icon, String title,
                 [String? subtitle]) =>
@@ -506,10 +566,16 @@ class _ScannerScreenState extends State<ScannerScreen> {
                 tile(_MenuItem.favorites, Icons.star,
                     'Favoriler & Güvenli Ürünler',
                     '${_services.favorites.items.value.length} ürün'),
+                tile(_MenuItem.journal, Icons.monitor_heart, 'Belirti Günlüğü',
+                    'Kazara maruz kalmayı takip edin'),
+                tile(_MenuItem.places, Icons.map, 'Glutensiz Mekânlar',
+                    'Ayrı fritöz ve tezgahı olan yerler'),
                 tile(_MenuItem.guide, Icons.flag, 'İlk 30 Gün Rehberi',
                     '${guide.done.value.length} / ${guide.total} adım'),
                 tile(_MenuItem.flour, Icons.bakery_dining,
                     'Glutensiz Un Dönüştürücü'),
+                tile(_MenuItem.recipe, Icons.receipt_long, 'Tarif Dönüştürücü',
+                    'Tarifteki glütenli malzemeleri bulun'),
                 tile(_MenuItem.chefCard, Icons.restaurant_menu, 'Şef Kartı'),
                 tile(_MenuItem.profile, flexible ? Icons.tune : Icons.shield,
                     'Hassasiyet Profili', flexible ? 'Esnek' : 'Sıkı Çölyak'),
@@ -524,6 +590,12 @@ class _ScannerScreenState extends State<ScannerScreen> {
         _openHistorySheet();
       case _MenuItem.favorites:
         await _openFavorites();
+      case _MenuItem.journal:
+        _openScreen(const JournalScreen());
+      case _MenuItem.places:
+        _openScreen(const PlacesScreen());
+      case _MenuItem.recipe:
+        _openScreen(const RecipeConverterScreen());
       case _MenuItem.guide:
         _openGuide();
       case _MenuItem.flour:
@@ -535,6 +607,10 @@ class _ScannerScreenState extends State<ScannerScreen> {
       case null:
         break;
     }
+  }
+
+  void _openScreen(Widget screen) {
+    _pushPausingScanner<void>(MaterialPageRoute(builder: (_) => screen));
   }
 
   void _openProfile() {

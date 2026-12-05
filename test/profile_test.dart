@@ -7,6 +7,8 @@ import 'package:gluten_free/services/favorites_service.dart';
 import 'package:gluten_free/services/gluten_analyzer.dart';
 import 'package:gluten_free/services/guide_service.dart';
 import 'package:gluten_free/services/history_service.dart';
+import 'package:gluten_free/services/journal_service.dart';
+import 'package:gluten_free/services/place_service.dart';
 import 'package:gluten_free/services/product_repository.dart';
 import 'package:gluten_free/services/profile_service.dart';
 import 'package:gluten_free/services/submission_service.dart';
@@ -34,6 +36,8 @@ AppServices _services(ProfileService profile) => AppServices(
       profile: profile,
       favorites: FavoritesService(),
       guide: GuideService(),
+      journal: JournalService(),
+      places: SupabasePlaceRepository(enabled: false),
     );
 
 Widget _app(ProfileService profile, Widget home) => ServicesScope(

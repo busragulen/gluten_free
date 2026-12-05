@@ -13,10 +13,7 @@ class FlourConverterScreen extends StatefulWidget {
 class _FlourConverterScreenState extends State<FlourConverterScreen> {
   final _amount = TextEditingController(text: '250');
   FlourUnit _unit = FlourUnit.gram;
-  RecipeType _type = RecipeType.cake;
-  FlourSource _source = FlourSource.blend;
-  SingleFlour _single = SingleFlour.rice;
-  bool _mixHasXanthan = true;
+  FlourOptions _options = const FlourOptions();
 
   @override
   void dispose() {
@@ -34,12 +31,11 @@ class _FlourConverterScreenState extends State<FlourConverterScreen> {
         ? null
         : FlourConverter.convert(
             FlourConverter.toGrams(amount, _unit),
-            _type,
-            source: _source,
-            single: _single,
-            readyMixHasXanthan: _mixHasXanthan,
+            _options.type,
+            source: _options.source,
+            single: _options.single,
+            readyMixHasXanthan: _options.mixHasXanthan,
           );
-    final usesMix = _type != RecipeType.sauce;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Glutensiz Un Dönüştürücü')),
@@ -85,67 +81,124 @@ class _FlourConverterScreenState extends State<FlourConverterScreen> {
             ],
           ),
           const SizedBox(height: 16),
-          const Text('Ne yapıyorsunuz?',
+          FlourOptionsPicker(
+            options: _options,
+            onChanged: (o) => setState(() => _options = o),
+          ),
+          const SizedBox(height: 12),
+          if (conversion != null) _ResultView(conversion: conversion),
+        ],
+      ),
+    );
+  }
+}
+
+class FlourOptions {
+  final RecipeType type;
+  final FlourSource source;
+  final SingleFlour single;
+  final bool mixHasXanthan;
+
+  const FlourOptions({
+    this.type = RecipeType.cake,
+    this.source = FlourSource.blend,
+    this.single = SingleFlour.rice,
+    this.mixHasXanthan = true,
+  });
+
+  FlourOptions copyWith({
+    RecipeType? type,
+    FlourSource? source,
+    SingleFlour? single,
+    bool? mixHasXanthan,
+  }) =>
+      FlourOptions(
+        type: type ?? this.type,
+        source: source ?? this.source,
+        single: single ?? this.single,
+        mixHasXanthan: mixHasXanthan ?? this.mixHasXanthan,
+      );
+}
+
+// tarif türü ve kullanılacak un; un ve tarif dönüştürücüde ortak
+class FlourOptionsPicker extends StatelessWidget {
+  final FlourOptions options;
+  final ValueChanged<FlourOptions> onChanged;
+  final bool showSauce;
+
+  const FlourOptionsPicker({
+    super.key,
+    required this.options,
+    required this.onChanged,
+    this.showSauce = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final o = options;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Ne yapıyorsunuz?',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final t in RecipeType.values)
+              if (showSauce || t != RecipeType.sauce)
+                ChoiceChip(
+                  label: Text(FlourConverter.recipeLabels[t]!),
+                  selected: o.type == t,
+                  onSelected: (_) => onChanged(o.copyWith(type: t)),
+                ),
+          ],
+        ),
+        if (o.type != RecipeType.sauce) ...[
+          const SizedBox(height: 16),
+          const Text('Hangi unu kullanacaksınız?',
               style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 4,
             children: [
-              for (final t in RecipeType.values)
+              for (final s in FlourSource.values)
                 ChoiceChip(
-                  label: Text(FlourConverter.recipeLabels[t]!),
-                  selected: _type == t,
-                  onSelected: (_) => setState(() => _type = t),
+                  label: Text(FlourConverter.sourceLabels[s]!),
+                  selected: o.source == s,
+                  onSelected: (_) => onChanged(o.copyWith(source: s)),
                 ),
             ],
           ),
-          if (usesMix) ...[
-            const SizedBox(height: 16),
-            const Text('Hangi unu kullanacaksınız?',
-                style: TextStyle(fontWeight: FontWeight.bold)),
+          if (o.source == FlourSource.single) ...[
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 4,
               children: [
-                for (final s in FlourSource.values)
+                for (final f in SingleFlour.values)
                   ChoiceChip(
-                    label: Text(FlourConverter.sourceLabels[s]!),
-                    selected: _source == s,
-                    onSelected: (_) => setState(() => _source = s),
+                    label: Text(FlourConverter.singleLabels[f]!),
+                    selected: o.single == f,
+                    onSelected: (_) => onChanged(o.copyWith(single: f)),
                   ),
               ],
             ),
-            if (_source == FlourSource.single) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final f in SingleFlour.values)
-                    ChoiceChip(
-                      label: Text(FlourConverter.singleLabels[f]!),
-                      selected: _single == f,
-                      onSelected: (_) => setState(() => _single = f),
-                    ),
-                ],
-              ),
-            ],
-            if (_source == FlourSource.readyMix)
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: const Text(
-                    'Karışımın içindekilerde ksantan (E415) yazıyor'),
-                value: _mixHasXanthan,
-                onChanged: (v) => setState(() => _mixHasXanthan = v ?? true),
-              ),
           ],
-          const SizedBox(height: 12),
-          if (conversion != null) _ResultView(conversion: conversion),
+          if (o.source == FlourSource.readyMix)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title:
+                  const Text('Karışımın içindekilerde ksantan (E415) yazıyor'),
+              value: o.mixHasXanthan,
+              onChanged: (v) =>
+                  onChanged(o.copyWith(mixHasXanthan: v ?? true)),
+            ),
         ],
-      ),
+      ],
     );
   }
 }

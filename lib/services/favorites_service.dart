@@ -3,17 +3,23 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'gluten_analyzer.dart';
 import 'product_repository.dart';
 
 class FavoriteProduct {
   final ProductInfo product;
   final DateTime addedAt;
   final DateTime checkedAt;
+  // son içerik değişikliği; favoriler ekranında gösterilir
+  final DateTime? changedAt;
+  final String? changeNote;
 
   const FavoriteProduct({
     required this.product,
     required this.addedAt,
     required this.checkedAt,
+    this.changedAt,
+    this.changeNote,
   });
 
   String get barcode => product.barcode;
@@ -22,6 +28,8 @@ class FavoriteProduct {
         'product': product.toJson(),
         'addedAt': addedAt.toIso8601String(),
         'checkedAt': checkedAt.toIso8601String(),
+        if (changedAt != null) 'changedAt': changedAt!.toIso8601String(),
+        if (changeNote != null) 'changeNote': changeNote,
       };
 
   factory FavoriteProduct.fromJson(Map<String, dynamic> json) {
@@ -31,6 +39,80 @@ class FavoriteProduct {
           ProductInfo.fromJson(json['product'] as Map<String, dynamic>),
       addedAt: added,
       checkedAt: DateTime.tryParse(json['checkedAt'] as String? ?? '') ?? added,
+      changedAt: DateTime.tryParse(json['changedAt'] as String? ?? ''),
+      changeNote: json['changeNote'] as String?,
+    );
+  }
+}
+
+// favori ürünün eski ve yeni kaydı arasındaki fark
+class FavoriteChange {
+  final ProductInfo before;
+  final ProductInfo after;
+  final AnalysisResult oldResult;
+  final AnalysisResult newResult;
+  final List<String> added;
+  final List<String> removed;
+
+  const FavoriteChange._({
+    required this.before,
+    required this.after,
+    required this.oldResult,
+    required this.newResult,
+    required this.added,
+    required this.removed,
+  });
+
+  // durum sırası: safe < likelySafe < warning < danger
+  bool get worsened => newResult.status.index > oldResult.status.index;
+  bool get improved => newResult.status.index < oldResult.status.index;
+
+  String get summary {
+    final parts = <String>[
+      if (oldResult.status != newResult.status)
+        '${oldResult.title} → ${newResult.title}',
+      if (added.isNotEmpty) 'Yeni: ${added.join(', ')}',
+      if (removed.isNotEmpty) 'Artık yok: ${removed.join(', ')}',
+    ];
+    return parts.isEmpty ? 'İçindekiler listesi güncellendi.' : parts.join('\n');
+  }
+
+  static String _key(ProductInfo p) {
+    String clean(String s) =>
+        GlutenAnalyzer.normalize(s).replaceAll(RegExp(r'\s+'), ' ');
+    List<String> sorted(List<String> l) => [...l]..sort();
+    return [
+      clean(p.ingredientsText),
+      clean(p.tracesText),
+      sorted(p.allergenTags).join(','),
+      sorted(p.traceTags).join(','),
+      sorted(p.labelTags).join(','),
+      p.glutenFreeClaim,
+    ].join('|');
+  }
+
+  // içerik aynıysa null
+  static FavoriteChange? compare(
+    ProductInfo before,
+    ProductInfo after, {
+    SensitivityProfile profile = SensitivityProfile.strictCeliac,
+  }) {
+    if (_key(before) == _key(after)) return null;
+    final oldResult = before.analyze(profile: profile);
+    final newResult = after.analyze(profile: profile);
+    return FavoriteChange._(
+      before: before,
+      after: after,
+      oldResult: oldResult,
+      newResult: newResult,
+      added: [
+        for (final i in newResult.detectedItems)
+          if (!oldResult.detectedItems.contains(i)) i,
+      ],
+      removed: [
+        for (final i in oldResult.detectedItems)
+          if (!newResult.detectedItems.contains(i)) i,
+      ],
     );
   }
 }
@@ -114,18 +196,28 @@ class FavoritesService {
     return true;
   }
 
-  // favori ürün yeniden tarandığında içerik ve kontrol tarihi güncellenir
-  Future<void> refresh(ProductInfo product) async {
+  // favori ürün yeniden tarandığında içerik ve kontrol tarihi güncellenir;
+  // içerik değiştiyse fark döner
+  Future<FavoriteChange?> refresh(
+    ProductInfo product, {
+    SensitivityProfile profile = SensitivityProfile.strictCeliac,
+  }) async {
     final existing = find(product.barcode);
-    if (existing == null) return;
+    if (existing == null) return null;
+    final now = _now();
+    final change =
+        FavoriteChange.compare(existing.product, product, profile: profile);
     final updated = FavoriteProduct(
       product: product,
       addedAt: existing.addedAt,
-      checkedAt: _now(),
+      checkedAt: now,
+      changedAt: change == null ? existing.changedAt : now,
+      changeNote: change == null ? existing.changeNote : change.summary,
     );
     await _save([
       for (final f in items.value) f.barcode == product.barcode ? updated : f,
     ]);
+    return change;
   }
 
   void dispose() => items.dispose();

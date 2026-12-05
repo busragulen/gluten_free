@@ -124,11 +124,25 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              subtitle: Text(
-                                '${result.title}\n'
-                                'Son kontrol: ${formatDate(f.checkedAt)}',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${result.title}\n'
+                                    'Son kontrol: ${formatDate(f.checkedAt)}',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  if (f.changedAt != null)
+                                    Text(
+                                      'İçerik değişti: '
+                                      '${formatDate(f.changedAt!)}',
+                                      style: TextStyle(
+                                        color: Colors.orange.shade900,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                ],
                               ),
                               isThreeLine: true,
                               trailing: IconButton(
